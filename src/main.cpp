@@ -7,6 +7,7 @@
 #include "Config.h"
 #include "ConfigJournal.h"
 #include "History.h"
+#include "PumpHistory.h"
 #include "ReadingTrend.h"
 #include <SPIFFS.h>
 #include <time.h>
@@ -197,11 +198,39 @@ bool saveHistory(const history::Data &data){
   if(!ok||!readHistoryFile(slot,verified,actual)||actual!=seq||memcmp(&verified,&data,sizeof(data)))return false;
   historySlot=int(slot);historySeq=seq;return true;
 }
+pumphistory::Data pumpHistory;
+uint32_t pumpHistorySeq=0,pumpHistoryWriteAt=0;
+int pumpHistorySlot=-1;
+bool pumpHistoryDirty=false,pumpHistorySession=false;
+bool readPumpHistory(unsigned slot,pumphistory::Data& out,uint32_t& seq){
+ File f=SPIFFS.open(slot?"/pump1.bin":"/pump0.bin","r");if(!f)return false;
+ configjournal::Header h{};
+ if(f.size()!=sizeof(h)+sizeof(out)||f.read(reinterpret_cast<uint8_t*>(&h),sizeof(h))!=sizeof(h)||
+    h.length!=sizeof(out)||f.read(reinterpret_cast<uint8_t*>(&out),sizeof(out))!=sizeof(out)||
+    !configjournal::valid(h,sizeof(h)+sizeof(out),reinterpret_cast<const char*>(&out))||!pumphistory::valid(out))return false;
+ seq=h.sequence;return true;
+}
+void loadPumpHistory(){
+ if(!historyStorage)return;
+ std::unique_ptr<pumphistory::Data>a(new pumphistory::Data),b(new pumphistory::Data);
+ uint32_t x=0,y=0;bool av=readPumpHistory(0,*a,x),bv=readPumpHistory(1,*b,y);
+ if(av||bv){
+  unsigned slot=configjournal::newest(av,x,bv,y);pumpHistory=slot?*b:*a;pumpHistorySeq=slot?y:x;pumpHistorySlot=int(slot);
+  // Close the previous session at its last persisted observation, not at reboot time.
+  if(pumpHistory.count)pumphistory::observe(pumpHistory,pumpHistory.observedUntil+1,pumphistory::Unknown);
+ }
+}
+void observePumpHistory(pumphistory::State state){
+ time_t now=time(nullptr);if(!historyTimeSynced(now)||!historyStorage)return;
+ if(pumphistory::observe(pumpHistory,uint32_t(now),state))pumpHistoryDirty=true;
+ pumpHistorySession=true;
+}
 void historyLoop(uint32_t now){
   if(!historyStorage||!sensor::elapsed(now,bootAt,2000)||!sensor::elapsed(now,historyRetry,60000))return;
   time_t t=time(nullptr);if(!historyTimeSynced(t))return;
-  history::Record r{};r.time=uint32_t(t);const unsigned indexes[]={3,4,0,1};bool any=false;
-  for(unsigned i=0;i<4;i++){bool ok=fresh(indexes[i],now);r.value[i]=history::encode(readings[indexes[i]].value,ok);any|=r.value[i]!=history::Missing;}
+  history::Record r{};r.time=uint32_t(t);const unsigned indexes[]={3,4,0};bool any=false;
+  r.value[3]=history::Missing; // Reserved legacy humidity slot; no longer sampled.
+  for(unsigned i=0;i<3;i++){bool ok=fresh(indexes[i],now);r.value[i]=history::encode(readings[indexes[i]].value,ok);any|=r.value[i]!=history::Missing;}
   r.value[4]=heat.output[heating::Runtime::Pump].known ? (heat.output[heating::Runtime::Pump].reported ? 1 : 0) : history::Missing;
   if(!any)return;
   history::Data next=historyData;if(!history::add(next,r))return;
@@ -278,6 +307,24 @@ class Events : public knxip::Listener {
   }
 } events;
 knxip::TunnelClient tunnel(transport, events);
+void pumpHistoryLoop(uint32_t now){
+ const bool known=!config.thermostatMode&&hc.enabled&&tunnel.state()==knxip::State::Connected&&heat.output[8].known;
+ observePumpHistory(known?(heat.output[8].reported?pumphistory::On:pumphistory::Off):pumphistory::Unknown);
+ if(!pumpHistorySession||!historyStorage||
+    (!pumpHistoryDirty&&!sensor::elapsed(now,pumpHistoryWriteAt,history::Interval*1000UL))||
+    !sensor::elapsed(now,pumpHistoryWriteAt,1000))return;
+ pumpHistoryWriteAt=now;
+ unsigned slot=pumpHistorySlot==0?1:0;uint32_t seq=pumpHistorySeq+1;
+ configjournal::Header h{configjournal::Magic,seq,sizeof(pumpHistory),configjournal::crc32(reinterpret_cast<const char*>(&pumpHistory),sizeof(pumpHistory))};
+ File f=SPIFFS.open(slot?"/pump1.bin":"/pump0.bin","w");if(!f)return;
+ bool ok=f.write(reinterpret_cast<const uint8_t*>(&h),sizeof(h))==sizeof(h)&&
+   f.write(reinterpret_cast<const uint8_t*>(&pumpHistory),sizeof(pumpHistory))==sizeof(pumpHistory);
+ f.flush();f.close();
+ std::unique_ptr<pumphistory::Data>verified(new pumphistory::Data);uint32_t actual=0;
+ if(ok&&readPumpHistory(slot,*verified,actual)&&actual==seq&&!memcmp(verified.get(),&pumpHistory,sizeof(pumpHistory))){
+  pumpHistorySlot=int(slot);pumpHistorySeq=seq;pumpHistoryDirty=false;
+ }else orbitSerial().println("Historico da bomba: falha ao guardar");
+}
 const char *stateName() {
   switch (tunnel.state()) {
   case knxip::State::Stopped:
@@ -1082,6 +1129,7 @@ void heatingTelegram(const knxip::Telegram &t) {
  if(t.operation!=knxip::Operation::Read){
   for(unsigned i=0;i<9;++i)if(heat.active(i)&&t.group==hc.feedback[i]&&t.asBool(b)){
    if(powerState.paused)heat.reportWhileOff(i,b,now);else heat.report(i,b,now);
+   if(i==8)observePumpHistory(b?pumphistory::On:pumphistory::Off);
   }
   for(unsigned i=0;i<roomCount;++i){
    if(t.group==hc.enable[i]&&t.asBool(b)){zoneEnabled[i]=b;if(zoneMode[i]!=0)zoneMode[i]=b?2:1;roomStatusDirty[i]=true;heatCacheDirty=heatCacheUrgent=true;}
@@ -1280,10 +1328,16 @@ void setupWeb() {
   web.on("/", HTTP_GET, serveUi);
   web.on("/config.html", HTTP_GET, serveUi);
   web.on("/api/history", HTTP_GET, [] {
-    DynamicJsonDocument d(32768);time_t now=time(nullptr);bool synced=historyTimeSynced(now);
+    DynamicJsonDocument d(65536);time_t now=time(nullptr);bool synced=historyTimeSynced(now);
     d["synced"]=synced;d["storage"]=historyStorage;JsonArray rows=d.createNestedArray("records");
     if(synced)for(unsigned i=0;i<historyData.count;i++){const auto &r=historyData.records[i];if(!history::visible(r.time,uint32_t(now)))continue;
-      JsonArray a=rows.createNestedArray();a.add(r.time);for(unsigned j=0;j<5;++j){int16_t v=r.value[j];if(v==history::Missing)a.add(nullptr);else if(j==4)a.add(v);else a.add(float(v)/100.0f);}}
+      JsonArray a=rows.createNestedArray();a.add(r.time);for(unsigned j=0;j<5;++j){int16_t v=j==3?history::Missing:r.value[j];if(v==history::Missing)a.add(nullptr);else if(j==4)a.add(v);else a.add(float(v)/100.0f);}}
+    JsonArray events=d.createNestedArray("pumpEvents");
+    if(synced)for(unsigned i=0;i<pumpHistory.count;++i){
+      const auto&e=pumpHistory.events[i];if(e.time>uint32_t(now))continue;
+      auto row=events.createNestedArray();row.add(e.time);row.add(e.state);
+    }
+    d["pumpObservedUntil"]=pumpHistory.observedUntil;
     if(d.overflowed()){error(500,"Historico demasiado grande");return;}sendJson(d);
   });
   web.on("/api/history/time", HTTP_POST, [] {
@@ -1814,7 +1868,7 @@ void setup() {
 #ifdef LOCAL_WIFI_PASSWORD
   if (config.wifiPassword.isEmpty()) config.wifiPassword = LOCAL_WIFI_PASSWORD;
 #endif
-  loadHistory();
+  loadHistory();loadPumpHistory();
   orbitTime::begin(config.timezone.c_str(),config.ntpServer.c_str(),config.ntpSecondary.c_str());
   loadHeating();
   loadPowerState();
@@ -1854,7 +1908,7 @@ void loop() {
     const uint32_t sampledAt=millis();
     sampleSensors(sampledAt);
     for(unsigned i=0;i<2;++i)ambientTrend[i].sample(sampledAt,readings[i].value,fresh(i,sampledAt));
-    historyLoop(sampledAt);
+    historyLoop(sampledAt);pumpHistoryLoop(sampledAt);
     inputLoop(millis());
     thermostatLoop(millis());
     heatingLoop(millis());

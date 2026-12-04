@@ -188,10 +188,13 @@ console.log('PASS OLED V2 preset, collector width and diagnostic below relays');
  const now=Math.floor(Date.now()/1000);
  w.eval(`drawHistory([[${now-1200},35,25,21,55,1],[${now},34,null,21.5,54,0]])`);
  assert(d.querySelector('#historyChart circle[fill="#d694f5"]'));
- assert.equal(d.querySelectorAll('#historyChart path').length,3);assert.equal(d.querySelectorAll('#humidityChart path').length,1);
+ assert.equal(d.querySelectorAll('#historyChart path').length,3);assert.equal(d.querySelector('#humidityChart'),null);
+ w.eval('drawHistory(lastHistoryRows,[[100,2],[200,1],[300,2],[350,0]],400)');
+ assert.equal(w.eval('JSON.stringify(pumpHistorySegments([[100,2],[200,1],[300,2],[350,0]],400,150,500))'),'[[150,200],[300,350]]');
+ assert.equal(w.eval('JSON.stringify(pumpHistorySegments([[100,2]],180,0,500))'),'[[100,180]]');
  dom.reconfigure({url:'http://sensor.local/'});
  d.getElementById('viewHistory').click();assert(!d.getElementById('historyArea').hidden);assert(d.getElementById('dashboardArea').hidden);
- console.log('PASS history chart shows pump feedback and four series with missing readings');
+ console.log('PASS history: temperatures only, legacy pump samples, continuous ON/OFF intervals and unknown gaps');
 
  status.thermostatMode=true;status.thermostat={name:'Quarto',on:true,setpoint:22,temperatureValid:true,temperature:20.5,demand:true,feedbackKnown:true,feedback:true,knxConnected:true,pending:false,failed:false};
  await w.eval('dashboard();refresh()');
