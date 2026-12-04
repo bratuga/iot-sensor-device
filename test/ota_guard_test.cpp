@@ -32,13 +32,13 @@ int main(){
  for(int mode=0;mode<5;++mode){
   Writer w;Upload u(w,IOT_FIRMWARE_PRODUCT,IOT_FIRMWARE_HARDWARE,IOT_FIRMWARE_CHIP);
   if(mode==0){assert(!u.start(0));assert(!u.finish());}
-  if(mode==1){assert(u.start(good.size()+1));assert(u.write(good.data(),good.size()));assert(!u.finish());}
+  if(mode==1){assert(u.start(good.size()+1));assert(u.write(good.data(),good.size()));assert(!u.finish());assert(!strcmp(u.error(),"Firmware incompleto"));}
   if(mode==2){assert(u.start(good.size()-1));assert(!u.write(good.data(),good.size()));assert(!u.finish());}
   if(mode==3){assert(u.start(good.size()));assert(u.write(good.data(),good.size()));u.abort();assert(!u.finish());}
   if(mode==4){w.writeOk=false;assert(u.start(good.size()));assert(!u.write(good.data(),good.size()));assert(!u.finish());}
   assert(w.ends==0);
  }
  Writer w;Upload u(w,IOT_FIRMWARE_PRODUCT,IOT_FIRMWARE_HARDWARE,IOT_FIRMWARE_CHIP);
- w.endOk=false;assert(u.start(good.size()));assert(u.write(good.data(),good.size()));assert(!u.finish());assert(w.aborts==1);
+ w.endOk=false;assert(u.start(good.size()));assert(u.write(good.data(),good.size()));assert(!u.finish());assert(w.aborts==1);assert(!strcmp(u.error(),"Firmware corrompido ou imagem invalida"));
  std::cout<<"PASS: split prefixes, wrong device/chip/legacy headers, truncation, overflow, abort, write failure, rejected final image\n";
 }

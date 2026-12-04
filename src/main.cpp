@@ -73,6 +73,8 @@ enum class ConfigSavePhase : uint8_t { Idle, Stopping, Saved, Failed };
 ConfigSavePhase configSavePhase = ConfigSavePhase::Idle;
 bool pendingHeatingSave = false, pendingHeatingRestart = false;
 String pendingHeatingBody;
+String otaRejectReason;
+int otaRejectStatus=400;
 String configSaveMessage;
 uint32_t configSaveStartedAt = 0, configRestartAt = 0;
 constexpr uint32_t ConfigShutdownTimeoutMs = 90000;
@@ -874,6 +876,14 @@ bool heatingSafe() {
  if (heat.armed || !heat.confirmed(8,false,millis())) return false;
  for (unsigned i=0;i<8;++i) if(heatingLayout.zone[i]>=0&&hc.command[i]&&!heat.confirmed(i,false,millis())) return false;
  return true;
+}
+String otaBlockReason(){
+ if(updating||restarting||configSavePhase==ConfigSavePhase::Stopping||configSavePhase==ConfigSavePhase::Saved)
+   return "Dispositivo ocupado; aguarda a operacao em curso";
+ if(!heatingSafe())
+   return heat.armed?"Desliga o controlo do aquecimento antes de atualizar e aguarda feedback OFF da bomba e dos circuitos":
+     "A aguardar feedback OFF da bomba e dos circuitos; o firmware ainda nao foi enviado";
+ return "";
 }
 bool thermostatSafe() {
  return !config.thermostatMode || ((!config.thermostatOn||powerState.paused) && !thermoDemand &&
@@ -1771,22 +1781,36 @@ void setupWeb() {
     if(updating||!orbitTime::synchronize(config.timezone.c_str(),config.ntpServer.c_str(),config.ntpSecondary.c_str())){error(409,"Sem Wi-Fi ou sincronizacao/OTA em curso");return;}
     orbitSerial().println("AUDIT: sincronizacao NTP pedida");web.send(202,"application/json","{\"pending\":true}");
   });
+  web.on("/api/update/status",HTTP_GET,[]{
+    if(!auth())return;
+    StaticJsonDocument<512>d;String reason=otaBlockReason();
+    d["ready"]=reason.isEmpty();d["reason"]=reason;
+    d["maxSize"]=ESP.getFreeSketchSpace();sendJson(d);
+  });
   web.on("/api/update",HTTP_POST,[]{
     if(!mutation()){otaUpload.abort();updating=uploadAllowed=updateOk=false;return;}
     const bool ok=uploadAllowed&&updateOk&&otaUpload.finish();
+    // Preserve the actual failure before abort() replaces it with "interrompida".
+    String reason=otaRejectReason;
+    if(!ok&&reason.isEmpty())reason=otaUpload.error();
+    if(!ok&&reason.isEmpty())reason="Atualizacao nao iniciada";
+    if(!ok&&uploadAllowed&&Update.hasError())reason+=" (SDK: "+String(Update.errorString())+")";
+    const int status=otaRejectStatus;
     uploadAllowed=false;updating=false;updateOk=false;
-    if(!ok){otaUpload.abort();error(400,"Firmware incompativel, incompleto ou invalido");return;}
+    if(!ok){otaUpload.abort();orbitSerial().println("OTA recusada: "+reason);error(status,reason);return;}
     web.send(200,"application/json","{\"updated\":true}");scheduleRestart();
   },[]{
     HTTPUpload& u=web.upload();
     if(u.status==UPLOAD_FILE_START){
-      if(updating){otaUpload.abort();updateOk=false;return;}
-      uploadAllowed=updateOk=false;
-      if(!authenticated()||web.header("X-CSRF-Token")!=csrf||restarting||!heatingSafe())return;
+      if(updating){otaRejectReason="Envia apenas um ficheiro de firmware por atualizacao";otaRejectStatus=409;otaUpload.abort();updateOk=false;return;}
+      uploadAllowed=updateOk=false;otaRejectReason="";otaRejectStatus=400;
+      if(!authenticated()||web.header("X-CSRF-Token")!=csrf){otaRejectReason="Sessao invalida; volta a entrar nas Configuracoes";otaRejectStatus=403;return;}
+      otaRejectReason=otaBlockReason();
+      if(!otaRejectReason.isEmpty()){otaRejectStatus=409;return;}
       uploadAllowed=true;updating=true;lastUploadAt=millis();saveHeatingValues(true);tunnel.stop(millis());
       updateOk=otaUpload.start(size_t(web.header("X-Firmware-Size").toInt()));
     }else if(u.status==UPLOAD_FILE_WRITE&&uploadAllowed){lastUploadAt=millis();pollTunnel(lastUploadAt);if(updateOk)updateOk=otaUpload.write(u.buf,u.currentSize);}
-    else if(u.status==UPLOAD_FILE_ABORTED){otaUpload.abort();updating=uploadAllowed=updateOk=false;}
+    else if(u.status==UPLOAD_FILE_ABORTED){otaRejectReason="Upload interrompido; volta a selecionar o firmware.bin e tenta novamente";otaUpload.abort();updating=uploadAllowed=updateOk=false;}
   });
   web.onNotFound([] {
     error(404, "Nao encontrado");
