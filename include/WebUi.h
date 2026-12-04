@@ -744,7 +744,28 @@ $('knxSend').onclick=async()=>{if(busy)return;const operation=$('knxOperation').
  if(operation==='switch'){if(!['0','1'].includes(raw)){show('Para DPT 1.001 usa 0 ou 1.');return;}val=raw==='1';}
  if(operation==='float'){val=Number(raw.replace(',','.'));if(raw===''||!Number.isFinite(val)){show('Indica um valor numérico.');return;}}
  busy=true;try{await adminApi('/api/knx/command',{method:'POST',headers:{'Content-Type':'application/json','X-CSRF-Token':csrf},body:JSON.stringify({group:$('knxGroup').value.trim(),operation,value:val})});show('Telegrama colocado na fila KNX; aguarda confirmação.');}catch(e){show(e.message);}finally{busy=false;}};
-$('update').onclick=async()=>{if(busy)return;const file=$('firmware').files[0];if(!file){show('Seleciona um ficheiro .bin.');return;}let version;try{version=await validateFirmware(file,'iot-sensor-device','sensor-esp32',0);}catch(e){show(e.message);return;}if(!confirm('Instalar '+version+' neste equipamento e reiniciar?'))return;busy=true;const data=new FormData();data.append('firmware',file);const x=new XMLHttpRequest();x.open('POST','/api/update');x.setRequestHeader('X-CSRF-Token',csrf);x.setRequestHeader('X-Admin-Session',adminSession);x.setRequestHeader('X-Firmware-Size',String(file.size));x.upload.onprogress=e=>{if(e.lengthComputable){$('progress').hidden=false;$('progress').value=e.loaded/e.total*100;}};x.onload=()=>{show(x.status===200?'Atualização concluída. O dispositivo vai reiniciar.':'Atualização recusada ou falhou: '+x.responseText);busy=false;};x.onerror=()=>{show('Ligação interrompida. Confirma o estado do dispositivo.');busy=false;};x.send(data);};
+function otaResponseError(text){try{return JSON.parse(text).error||text}catch{return text||'Sem resposta do dispositivo'}}
+$('update').onclick=async()=>{
+ if(busy)return;
+ const file=$('firmware').files[0];
+ if(!file){show('Seleciona um ficheiro .bin.');return;}
+ busy=true;let sent=false;
+ try{
+  const version=await validateFirmware(file,'iot-sensor-device','sensor-esp32',0);
+  const status=await adminApi('/api/update/status');
+  if(!status.ready)throw Error(status.reason||'Desliga o aquecimento e aguarda feedback OFF antes de atualizar.');
+  if(status.maxSize&&file.size>status.maxSize)throw Error('O firmware é maior do que o espaço OTA disponível.');
+  if(!confirm('Instalar '+version+' neste equipamento e reiniciar?'))return;
+  const data=new FormData();data.append('firmware',file);
+  const x=new XMLHttpRequest();x.open('POST','/api/update');
+  x.setRequestHeader('X-CSRF-Token',csrf);x.setRequestHeader('X-Admin-Session',adminSession);
+  x.setRequestHeader('X-Firmware-Size',String(file.size));
+  x.upload.onprogress=e=>{if(e.lengthComputable){$('progress').hidden=false;$('progress').value=e.loaded/e.total*100;}};
+  x.onload=()=>{show(x.status===200?'Atualização concluída. O dispositivo vai reiniciar.':'Atualização recusada: '+otaResponseError(x.responseText));busy=false;};
+  x.onerror=()=>{show('Ligação interrompida. Confirma o estado do dispositivo.');busy=false;};
+  x.send(data);sent=true;
+ }catch(e){show(e.message);}finally{if(!sent)busy=false;}
+};
 function updateClock(){const clock=$('localClock');if(clock)clock.textContent=new Date().toLocaleTimeString('pt-PT',{hour:'2-digit',minute:'2-digit',second:'2-digit'});}
 let thermoEdit=null;
 function renderThermostat(t){

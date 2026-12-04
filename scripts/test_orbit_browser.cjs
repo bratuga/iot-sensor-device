@@ -50,6 +50,7 @@ async function device(context, mode = 'collector') {
   const requests = [], violations = [];
   const thermostat = { name: 'Quarto', on: true, demand: true, setpoint: 22, temperature: 20.5, temperatureValid: true, pending: false, knxConnected: true };
   let loggedIn = false, scans = 0, powerAttempts = 0;
+  const ota={ready:true,reason:"",maxSize:1966080};
   const power={powerEnabled:true,powerCanToggle:true,powerLevel:'ok',powerLabel:'',cpuMHz:240,heapUsePct:42};
   await context.route(origin+'/**', async route => {
     const req = route.request(), pathname = new URL(req.url()).pathname;
@@ -80,6 +81,7 @@ async function device(context, mode = 'collector') {
         if(++powerAttempts===1)return json({error:'Operação em curso'},409);
         Object.assign(power,{powerEnabled:body.enabled,powerCanToggle:false,powerLevel:'warning',powerLabel:'A parar'});
         return json({accepted:true});
+      case '/api/update/status': return json(ota);
       case '/api/time': return json({valid:true,localTime:'2026-12-04 20:00:00 WET',syncState:'synced',rtcAvailable:false,storageAvailable:true});
       case '/api/history': return json({synced:true,storage:true,pumpEvents:[[epoch-2400,2],[epoch-1800,1],[epoch-600,2]],pumpObservedUntil:epoch,records:[[epoch-171200,30,25,21,64,0],[epoch-170000,31,26,21,65,1],[epoch-86200,31,25,22,65,1],[epoch-85000,32,25,22,66,0],[epoch-2400,32,25,22,65,0],[epoch-1200,33,24,23,64,1]]});
       case '/api/heating/status': return json(layout);
@@ -107,7 +109,7 @@ async function device(context, mode = 'collector') {
       default: violations.push('Unexpected request '+pathname);return json({error:'Mock: not found'},404);
     }
   });
-  return { requests, violations, power };
+  return { requests, violations, power, ota };
 }
 
 async function checkLayout(page, label) {
@@ -283,6 +285,10 @@ async function openTab(page, name) {
         const firmware=Buffer.alloc(392);firmware[0]=0xe9;firmware[1]=1;firmware.writeUInt32LE(0xabcd5432,32);
         firmware.write('IOTFW01',288);firmware.write('iot-sensor-device',296);firmware.write('sensor-esp32',328);firmware.write('0.3.23-heating-knx',360);
         await page.locator('#firmware').setInputFiles({name:'firmware.bin',mimeType:'application/octet-stream',buffer:firmware});
+        sim.ota.ready=false;sim.ota.reason='Desliga o controlo do aquecimento e aguarda feedback OFF';
+        await page.locator('#update').click();await msg(page,'Desliga o controlo');
+        assert.equal(sim.requests.filter(x=>x.pathname==='/api/update').length,0);
+        sim.ota.ready=true;sim.ota.reason='';
         await page.locator('#update').click();await msg(page,'Atualização concluída');
         const ota=sim.requests.find(x=>x.pathname==='/api/update');assert.match(ota.headers['content-type'],/multipart\/form-data/);assert.equal(ota.headers['x-admin-session'],'browser-test-session');
         await page.locator('#restartDevice').click();await msg(page,'A reiniciar');
