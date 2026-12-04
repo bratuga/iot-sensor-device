@@ -27,7 +27,7 @@ const layout = {
 const config = {
   schema: 2, name: 'orbit-teste', ssid: 'Rede original', showDiagnostics: true,
   wifiDhcp: true, wifiIp: '192.168.1.80', wifiMask: '255.255.255.0', wifiGateway: '192.168.1.1',
-  wifiDns: '1.1.1.1', ntpServer: 'pool.ntp.org', timezone: 'WET0WEST,M3.5.0/1,M10.5.0',
+  wifiDns: '1.1.1.1', ntpServer: 'pool.ntp.org', ntpSecondary: 'time.cloudflare.com', timezone: 'WET0WEST,M3.5.0/1,M10.5.0',
   knxEnabled: true, gateway: '192.168.1.12', port: 3671, rate: 5,
   bmeEnabled: true, sda: 23, scl: 22, bmeAddress: 119, oneWire: 27, rom: ['',''],
   oledEnabled: false, oledSda: 4, oledScl: 15, oledAddress: 60, oledReset: 16, oledHeight: 64, sampleMs: 5000,
@@ -60,7 +60,7 @@ async function device(context, mode = 'collector') {
     const body=post&&headers['content-type']?.startsWith('application/json')?req.postDataJSON():null;
     requests.push({ pathname, post, body, headers });
     const json=(value,status=200)=>route.fulfill({json:value,status});
-    const protectedPath=/^\/api\/(config|diagnostics|network|backup|knx|update|restart)(?:\/|$)/.test(pathname)
+    const protectedPath=/^\/api\/(config|diagnostics|network|backup|knx|update|restart|time)(?:\/|$)/.test(pathname)
       || pathname==='/api/heating/layout' || /^\/api\/admin\/(password|logout)$/.test(pathname);
     if(protectedPath&&!admin) return json({error:'Inicia sessão'},401);
     if(post&&pathname!=='/api/admin/login'&&headers['x-csrf-token']!=='orbit-test-csrf') {
@@ -80,6 +80,7 @@ async function device(context, mode = 'collector') {
         if(++powerAttempts===1)return json({error:'Operação em curso'},409);
         Object.assign(power,{powerEnabled:body.enabled,powerCanToggle:false,powerLevel:'warning',powerLabel:'A parar'});
         return json({accepted:true});
+      case '/api/time': return json({valid:true,localTime:'2026-12-04 20:00:00 WET',syncState:'synced',rtcAvailable:false,storageAvailable:true});
       case '/api/history': return json({synced:true,storage:true,records:[[epoch-171200,30,25,21,64,0],[epoch-170000,31,26,21,65,1],[epoch-86200,31,25,22,65,1],[epoch-85000,32,25,22,66,0],[epoch-2400,32,25,22,65,0],[epoch-1200,33,24,23,64,1]]});
       case '/api/heating/status': return json(layout);
       case '/api/heating/layout': return json(post?{pending:true}:layout,post?202:200);
