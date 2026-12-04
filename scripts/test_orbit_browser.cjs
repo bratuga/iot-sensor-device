@@ -277,6 +277,11 @@ async function openTab(page, name) {
         await page.locator('#restoreFile').setInputFiles({name:'teste.json',mimeType:'application/json',buffer:Buffer.from(JSON.stringify(backup))});
         await page.locator('#restore').click();await msg(page,'Backup restaurado');
         await page.locator('#firmware').setInputFiles({name:'teste.bin',mimeType:'application/octet-stream',buffer:Buffer.from('fixture somente')});
+        await page.locator('#update').click();await msg(page,'Selecione uma aplicação');
+        assert.equal(sim.requests.filter(x=>x.pathname==='/api/update').length,0);
+        const firmware=Buffer.alloc(392);firmware[0]=0xe9;firmware[1]=1;firmware.writeUInt32LE(0xabcd5432,32);
+        firmware.write('IOTFW01',288);firmware.write('iot-sensor-device',296);firmware.write('sensor-esp32',328);firmware.write('0.3.23-heating-knx',360);
+        await page.locator('#firmware').setInputFiles({name:'firmware.bin',mimeType:'application/octet-stream',buffer:firmware});
         await page.locator('#update').click();await msg(page,'Atualização concluída');
         const ota=sim.requests.find(x=>x.pathname==='/api/update');assert.match(ota.headers['content-type'],/multipart\/form-data/);assert.equal(ota.headers['x-admin-session'],'browser-test-session');
         await page.locator('#restartDevice').click();await msg(page,'A reiniciar');
