@@ -12,6 +12,7 @@
 #include <time.h>
 #include <sys/time.h>
 #include "HeatingCore.h"
+#include "HeatingGlobal.h"
 #include "HeatingRuntime.h"
 #include "HeatingSnapshot.h"
 #include "HeatingReadPlan.h"
@@ -124,11 +125,14 @@ void loadHeatingRequest() {
 heating::PumpThermalSupervisor pumpThermalGuard;
 struct HeatConfig {
  bool enabled=false;
+ uint16_t globalCommand=0, globalStatus=0;
  uint16_t command[9]={}, feedback[9]={}, enable[MaxRooms]={}, status[MaxRooms]={}, temperature[MaxRooms]={}, setpoint[MaxRooms]={};
  bool external[MaxRooms]={}, bmeFallback[MaxRooms]={};
  float margin[MaxRooms]={};
  uint32_t openMs=120000, maxAgeMs=300000, serviceMs=900000, pauseMs=300000;
 } hc;
+bool globalStatusDirty=true, globalReadCommand=false, globalReadStatus=false;
+bool requestHeatingControl(bool on, bool allRooms, String& why);
 heating::ZoneInput hz[MaxRooms];
 heating::ZoneInput effective[MaxRooms];
 bool roomStatusDirty[MaxRooms]={}, roomReadCommand[MaxRooms]={}, roomReadStatus[MaxRooms]={};
@@ -294,6 +298,7 @@ const char *stateName() {
 void Events::onEvent(knxip::Event e, uint16_t detail) {
   lastEvent = "Evento KNX " + String(int(e)) + " / " + String(detail);
   if (e == knxip::Event::Connected) {
+    globalStatusDirty=true;
     thermoPendingToken=0;powerThermoOffSent=powerThermoOffSeen=powerThermoOffAck=false;
     thermoDirty = thermoSetpointDirty = true;
     thermoPending = thermoFeedbackKnown = false;
@@ -924,8 +929,9 @@ bool parseHeatConfig(JsonDocument &d, HeatConfig &n, String *why=nullptr) {
  if(n.openMs<1000||n.openMs>600000||n.maxAgeMs<10000||n.maxAgeMs>3600000||
     n.serviceMs<60000||n.serviceMs>86400000||n.pauseMs<60000||n.pauseMs>86400000)return false;
  if(!c["actuators"].is<JsonArray>()||!c["rooms"].is<JsonArray>()||c["actuators"].size()!=9||c["rooms"].size()!=d["zones"].size())return false;
- uint16_t used[82]={}; unsigned count=0;
+ uint16_t used[84]={}; unsigned count=0;
  auto group=[&](JsonVariant v,uint16_t &g){
+   if(v.isNull()){g=0;return true;}
    String text=v.as<String>();
    if(text.isEmpty()){g=0;return true;}
    if(!sensor::parseGroup(text.c_str(),g)||!g)return false;
@@ -935,6 +941,12 @@ bool parseHeatConfig(JsonDocument &d, HeatConfig &n, String *why=nullptr) {
    for(const auto&in:config.input){uint16_t x;if(in.enabled&&sensor::parseGroup(in.group.c_str(),x)&&x==g)return false;}
    used[count++]=g;return true;
  };
+ for(const char* key:{"globalCommand","globalStatus"})if(c.containsKey(key)&&!c[key].is<const char*>())return false;
+ if(!group(c["globalCommand"],n.globalCommand)||!group(c["globalStatus"],n.globalStatus)||
+    bool(n.globalCommand)!=bool(n.globalStatus)){
+   if(why)*why="Comando geral: indica dois grupos KNX válidos, distintos e exclusivos, ou deixa ambos vazios.";
+   return false;
+ }
  for(unsigned i=0;i<9;++i)if(!group(c["actuators"][i]["command"],n.command[i])||!group(c["actuators"][i]["feedback"],n.feedback[i]))return false;
  for(unsigned i=0;i<d["zones"].size();++i)if(!group(c["rooms"][i]["enable"],n.enable[i])||!group(c["rooms"][i]["status"],n.status[i])||!group(c["rooms"][i]["temperature"],n.temperature[i])||!group(c["rooms"][i]["setpoint"],n.setpoint[i]))return false;
  for(unsigned i=0;i<d["zones"].size();++i){
@@ -1031,8 +1043,41 @@ String heatingBlockReason() {
   if(!heat.armed)return "Pronto. Carrega em Ativar controlo e escolhe as divisoes.";
   return "Controlo ativo.";
 }
+bool requestHeatingControl(bool on, bool allRooms, String& why) {
+ if(config.thermostatMode||!hc.enabled||updating||restarting||
+    configSavePhase==ConfigSavePhase::Stopping||configSavePhase==ConfigSavePhase::Saved){
+   why="Aquecimento indisponivel neste modo";return false;
+ }
+ const auto result=heating::requestControl(heat,heatingRequested,heatingResumePending,on,
+   powerState.paused,pumpThermalGuard.paused(),millis(),persistHeatingRequest,
+   []{pumpThermalGuard.cancelResume();});
+ globalStatusDirty=true;
+ if(result!=heating::RequestResult::Accepted){
+   why=result==heating::RequestResult::StorageFailure?"Falha ao guardar o estado do aquecimento":
+     powerState.paused?"Liga primeiro o comando geral":heatingBlockReason();
+   return false;
+ }
+ if(allRooms)for(unsigned i=0;i<roomCount;++i){
+   zoneEnabled[i]=on;zoneMode[i]=on?0:1;roomStatusDirty[i]=true;
+   heatCacheDirty=heatCacheUrgent=true;
+ }
+ for(unsigned i=0;i<roomCount;++i)roomStatusDirty[i]=true;
+ return true;
+}
 void heatingTelegram(const knxip::Telegram &t) {
  if(!hc.enabled)return;
+ if(t.group&&t.group==hc.globalCommand&&t.operation==knxip::Operation::Write){
+   bool on;String why;
+   if(t.asBool(on)){
+     if(requestHeatingControl(on,true,why))orbitSerial().println(on?"KNX: aquecimento geral ON; divisões em automático":"KNX: aquecimento geral OFF");
+     else orbitSerial().println("KNX: comando geral recusado: "+why);
+   }
+   return;
+ }
+ if(t.operation==knxip::Operation::Read){
+   if(hc.globalCommand&&t.group==hc.globalCommand)globalReadCommand=true;
+   if(hc.globalStatus&&t.group==hc.globalStatus)globalReadStatus=true;
+ }
  uint32_t now=millis();bool b;
  if(t.operation!=knxip::Operation::Read){
   for(unsigned i=0;i<9;++i)if(heat.active(i)&&t.group==hc.feedback[i]&&t.asBool(b)){
@@ -1112,7 +1157,14 @@ void heatingLoop(uint32_t now) {
  static bool hadFault=false;
  if(heat.fault&&!hadFault)orbitSerial().println("Aquecimento: "+heatingBlockReason());
  hadFault=heat.fault;
+ static bool lastGlobal=false;
+ const bool globalOn=heatingRequested&&!powerState.paused;
+ if(globalOn!=lastGlobal){lastGlobal=globalOn;globalStatusDirty=true;}
  if(!link)return;
+ uint8_t globalValue=globalOn?1:0;
+ if(globalReadCommand&&hc.globalCommand&&tunnel.respond(hc.globalCommand,&globalValue,1,true)==knxip::Result::Queued)globalReadCommand=false;
+ if(globalReadStatus&&hc.globalStatus&&tunnel.respond(hc.globalStatus,&globalValue,1,true)==knxip::Result::Queued)globalReadStatus=false;
+ if(globalStatusDirty&&hc.globalStatus&&tunnel.writeBool(hc.globalStatus,globalOn)==knxip::Result::Queued)globalStatusDirty=false;
  for(unsigned i=0;i<roomCount;++i){
    uint8_t value=zoneEnabled[i];
    if(roomReadCommand[i]&&hc.enable[i]&&tunnel.respond(hc.enable[i],&value,1,true)==knxip::Result::Queued)roomReadCommand[i]=false;
@@ -1150,7 +1202,7 @@ void heatingJson(JsonDocument &d, bool includeConfig=true) {
     configSavePhase!=ConfigSavePhase::Stopping&&configSavePhase!=ConfigSavePhase::Saved&&heat.canArm(millis());d["faultOutput"]=heat.faultOutput;
   d["armed"]=heat.armed;d["controlRequested"]=heatingRequested;d["resumePending"]=heatingResumePending;d["fault"]=heat.fault;d["controlMessage"]=heatingBlockReason();d["valuesSaved"]=heatCacheSaveOk&&!heatCacheDirty;
   JsonObject control;
-  if(includeConfig){control=d.createNestedObject("control");control["enabled"]=hc.enabled;control["openMs"]=hc.openMs;control["maxAgeMs"]=hc.maxAgeMs;control["serviceMs"]=hc.serviceMs;control["pauseMs"]=hc.pauseMs;
+  if(includeConfig){control=d.createNestedObject("control");control["enabled"]=hc.enabled;control["globalCommand"]=hc.globalCommand?groupText(hc.globalCommand):"";control["globalStatus"]=hc.globalStatus?groupText(hc.globalStatus):"";control["openMs"]=hc.openMs;control["maxAgeMs"]=hc.maxAgeMs;control["serviceMs"]=hc.serviceMs;control["pauseMs"]=hc.pauseMs;
     JsonArray aa=control.createNestedArray("actuators");
     for(unsigned i=0;i<9;++i){auto a=aa.createNestedObject();a["command"]=hc.command[i]?groupText(hc.command[i]):"";a["feedback"]=hc.feedback[i]?groupText(hc.feedback[i]):"";}}
   JsonArray rr=includeConfig?control.createNestedArray("rooms"):d.createNestedArray("rooms");
@@ -1326,21 +1378,8 @@ void setupWeb() {
     if(web.arg("plain").length()>256||deserializeJson(d,web.arg("plain"))){error(400,"Pedido invalido");return;}
     String action=d["action"]|"";
     if(action=="refresh"){heatReadSweep.start(roomCount);heatPoll=millis()-500;}
-    else if(action=="stop"){
-      const bool wasRequested=heatingRequested;
-      heatingRequested=heatingResumePending=false;
-      pumpThermalGuard.cancelResume();heat.stop(millis());
-      if(wasRequested&&!persistHeatingRequest(false)){error(500,"Controlo parado, mas não foi possível guardar o estado OFF.");return;}
-    }
-    else if(action=="arm"){
-      if(powerState.paused){error(409,"Liga primeiro o comando geral");return;}
-      if(pumpThermalGuard.paused()){error(409,heatingBlockReason());return;}
-      const uint32_t now=millis();
-      if(!heat.canArm(now)){error(409,heatingBlockReason());return;}
-      if(!heatingRequested&&!persistHeatingRequest(true)){error(500,"Não foi possível guardar a ativação do controlo.");return;}
-      heatingRequested=true;heatingResumePending=false;
-      heat.arm(now);
-      for(unsigned i=0;i<roomCount;++i){roomStatusDirty[i]=true;}
+    else if(action=="stop"||action=="arm"){
+      String why;if(!requestHeatingControl(action=="arm",false,why)){error(409,why);return;}
     }
     else if(action=="room"&&heat.armed&&d["index"].is<unsigned>()&&d["mode"].is<int>()){
       unsigned i=d["index"];int mode=d["mode"];if(i>=roomCount||mode<0||mode>2){error(400,"Divisao/modo invalido");return;}zoneMode[i]=mode;zoneEnabled[i]=mode!=1;roomStatusDirty[i]=true;heatCacheDirty=heatCacheUrgent=true;
@@ -1449,7 +1488,8 @@ void setupWeb() {
     }
     for(unsigned i=0;i<roomCount;++i)if(setpointPending[i]){error(409,"Aguarda confirmacao do setpoint KNX");return;}
     if(hc.enabled&&!next.thermostatMode){
-      uint16_t groups[82];unsigned n=0;
+      uint16_t groups[84];unsigned n=0;
+      groups[n++]=hc.globalCommand;groups[n++]=hc.globalStatus;
       for(unsigned i=0;i<9;++i){groups[n++]=hc.command[i];groups[n++]=hc.feedback[i];}
       for(unsigned i=0;i<roomCount;++i){groups[n++]=hc.enable[i];groups[n++]=hc.status[i];groups[n++]=hc.temperature[i];groups[n++]=hc.setpoint[i];}
       for(unsigned i=0;i<n;++i){uint16_t g;

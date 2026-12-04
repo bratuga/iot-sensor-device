@@ -1,6 +1,15 @@
 const {JSDOM}=require('jsdom');const fs=require('fs');const assert=require('assert');
 let html=fs.readFileSync(require('path').join(__dirname,'../include/WebUi.h'),'utf8').split('R"HTML(')[1].split(')HTML"')[0];html=html.replace(/\(async\(\)=>\{try\{await refresh\(\);[\s\S]*?<\/script>/,'</script>');const dom=new JSDOM(html,{runScripts:'dangerously',url:'http://sensor.local'});const w=dom.window,d=w.document;
 w.eval(`heatingPlan={outputsEnabled:false,armed:false,fault:false,pumpState:'desconhecido',zones:[],circuits:Array.from({length:8},(_,i)=>({zone:-1,position:i,state:'desconhecido'})),control:{enabled:false,openMs:120000,maxAgeMs:300000,rooms:[],actuators:Array.from({length:9},()=>({command:'',feedback:''}))}};renderHeating();`);
+assert.equal(d.getElementById('heatGlobalCommand').value,'');
+d.getElementById('heatGlobalCommand').value='3/0/200';
+d.getElementById('heatGlobalStatus').value='3/0/201';
+w.eval('captureHeating();renderHeating(false);');
+assert.equal(d.getElementById('heatGlobalCommand').value,'3/0/200');
+assert.equal(d.getElementById('heatGlobalStatus').value,'3/0/201');
+assert.equal(w.eval('heatingDraft.control.globalCommand'),'3/0/200');
+assert.equal(w.eval('heatingDraft.control.globalStatus'),'3/0/201');
+console.log('PASS global heating groups survive capture/redraw and remain optional for existing layouts');
 d.getElementById('addRoom').click();d.getElementById('addRoom').click();
 function click(id,text){[...d.querySelectorAll('#'+id+' button')].find(b=>b.textContent===text||b.textContent.startsWith(text+' ')).click();}
 click('hz0','Associar circuito');click('hz0','Associar circuito');assert.equal(w.eval('heatingDraft.circuits.filter(c=>c.zone===0).length'),2);
