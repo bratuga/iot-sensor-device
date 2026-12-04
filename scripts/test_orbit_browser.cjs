@@ -161,6 +161,21 @@ async function openTab(page, name) {
       assert.equal(await page.locator('#toggleHeat').getAttribute('aria-checked'),'true');
       assert.doesNotMatch(await page.locator('#collectorCard').innerText(),/Feedback ON KNX confirmado|Tempo de serviço ·/);
       await checkLayout(page,width+'-painel');
+      // A rotating square used to enlarge the rail's horizontal scroll area.
+      for(const ms of [0,500,1000,1500,2000,3000,4000,5000,6000,7000]){
+        const bounds=await page.evaluate(ms=>{
+          const ring=document.querySelector('.rail-power-ring');
+          for(const animation of ring.getAnimations()){animation.pause();animation.currentTime=ms;}
+          const rail=document.querySelector('.orbit-rail');
+          return {railWidth:rail.clientWidth,railScroll:rail.scrollWidth,
+            pageWidth:document.documentElement.clientWidth,pageScroll:document.documentElement.scrollWidth,
+            clipped:getComputedStyle(document.getElementById('railPower')).overflowX};
+        },ms);
+        assert.equal(bounds.clipped,'hidden');
+        assert(bounds.railScroll<=bounds.railWidth+1,width+': animated rail overflow at '+ms);
+        assert(bounds.pageScroll<=bounds.pageWidth+1,width+': animated page overflow at '+ms);
+      }
+
       if(width===390){
         const button=page.locator('#railPower'),theme=page.locator('#orbitTheme'),notice=page.locator('#railPowerNotice');
         const box=await button.boundingBox(),navBox=await page.locator('.orbit-nav').boundingBox();
@@ -229,8 +244,16 @@ async function openTab(page, name) {
       }
       assert.equal(await page.locator('#hz0margin').inputValue(),'0,3');
       if(width===1440){
+        await openTab(page,'knx');
+        await page.locator('#heatGlobalCommand').fill('3/0/200');
+        await page.locator('#heatGlobalStatus').fill('3/0/201');
+        await openTab(page,'features');
         await page.locator('#hz0margin').fill('0,4');await page.locator('#saveHeating').click();await msg(page,'Mapa do aquecimento guardado');
         assert.equal(sim.requests.find(x=>x.pathname==='/api/heating/layout'&&x.post).body.control.rooms[0].margin,0.4);
+        const sentLayout=sim.requests.find(x=>x.pathname==='/api/heating/layout'&&x.post).body;
+        assert.equal(sentLayout.control.globalCommand,'3/0/200');
+        assert.equal(sentLayout.control.globalStatus,'3/0/201');
+
         await page.locator('#sensorKnxSettings').click();await visible(page,'#tab-knx');
         assert.equal(await page.locator('input[id="0_group"]').evaluate(el=>el===document.activeElement),true);
         await page.locator('#validateKnx').click();assert.match(await page.locator('#knxValidation').innerText(),/válidos/);
