@@ -81,7 +81,7 @@ async function device(context, mode = 'collector') {
         Object.assign(power,{powerEnabled:body.enabled,powerCanToggle:false,powerLevel:'warning',powerLabel:'A parar'});
         return json({accepted:true});
       case '/api/time': return json({valid:true,localTime:'2026-12-04 20:00:00 WET',syncState:'synced',rtcAvailable:false,storageAvailable:true});
-      case '/api/history': return json({synced:true,storage:true,records:[[epoch-171200,30,25,21,64,0],[epoch-170000,31,26,21,65,1],[epoch-86200,31,25,22,65,1],[epoch-85000,32,25,22,66,0],[epoch-2400,32,25,22,65,0],[epoch-1200,33,24,23,64,1]]});
+      case '/api/history': return json({synced:true,storage:true,pumpEvents:[[epoch-2400,2],[epoch-1800,1],[epoch-600,2]],pumpObservedUntil:epoch,records:[[epoch-171200,30,25,21,64,0],[epoch-170000,31,26,21,65,1],[epoch-86200,31,25,22,65,1],[epoch-85000,32,25,22,66,0],[epoch-2400,32,25,22,65,0],[epoch-1200,33,24,23,64,1]]});
       case '/api/heating/status': return json(layout);
       case '/api/heating/layout': return json(post?{pending:true}:layout,post?202:200);
       case '/api/config': return json(post?{saved:true,reboot:true}:{config:{...config,thermostatMode:mode==='thermostat'}});
@@ -221,11 +221,12 @@ async function openTab(page, name) {
       assert.match(await page.locator('#sensorReadings').innerText(),/Sem leitura/);
       await checkLayout(page,width+'-sensores');
       await page.locator('#viewHistory').click();await visible(page,'#historyChart path');
-      await visible(page,'#humidityChart path');
+      assert.equal(await page.locator('#humidityChart').count(),0);
+      assert.equal(await page.locator('#historyChart [data-pump-interval]').count(),2);
       const zoom=await page.locator('#temperatureScroll').evaluate(el=>el.scrollWidth/el.clientWidth);
       assert(Math.abs(zoom-24)<0.05);
       await page.locator('#temperatureScroll').evaluate(el=>{el.scrollLeft=el.clientWidth*5;});
-      await page.waitForFunction(()=>Math.abs(document.getElementById('temperatureScroll').scrollLeft-document.getElementById('humidityScroll').scrollLeft)<2);
+      assert((await page.locator('#temperatureScroll').evaluate(el=>el.scrollLeft))>0);
       await checkLayout(page,width+'-historico');
       await page.locator('#viewHelp').click();await visible(page,'#helpArea');await checkLayout(page,width+'-ajuda');
       await page.goBack();await visible(page,'#historyArea');assert.equal(await page.locator('#viewHistory').getAttribute('aria-current'),'page');
