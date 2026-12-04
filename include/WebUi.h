@@ -17,7 +17,7 @@ static const char WEB_UI[] PROGMEM = R"HTML(<!DOCTYPE html>
 .orbit-power-area>#railPower{
  --rail-ring:var(--orbit-accent);--rail-fill:0%;
  position:relative;display:grid;place-items:center;flex:none;
- width:118px;height:118px;min-height:0;margin:0 auto;padding:0;
+ width:118px;height:118px;min-height:0;overflow:hidden;isolation:isolate;margin:0 auto;padding:0;
  border:0;border-radius:50%;background:var(--orbit-bg);color:var(--orbit-ink);
  box-shadow:0 0 0 7px color-mix(in srgb,var(--rail-ring),transparent 94%);
  touch-action:none;user-select:none;-webkit-touch-callout:none;
@@ -100,7 +100,7 @@ body.orbit{--bg:var(--orbit-bg);--panel:var(--orbit-panel);--line:var(--orbit-li
 .orbit :is(#heating,#thermostatView){font-size:16px;line-height:normal;--panel:#1b2631;--line:#344351;--accent:#78d9c0;--orbit-bg:#111820;--orbit-raised:#20303c;--orbit-line:#344351;--orbit-ink:#e9f0f7;--orbit-muted:#9eafc2;--orbit-accent:#78d9c0}
 .orbit.light :is(#heating,#thermostatView){--panel:#fff;--line:#bacfc9;--accent:#18755f;--orbit-bg:#edf4f2;--orbit-raised:#deede8;--orbit-line:#bacfc9;--orbit-ink:#18362f;--orbit-muted:#516b62;--orbit-accent:#18755f}
 .orbit .shell{max-width:1380px;margin:0 auto;padding:24px 0;min-width:0}
-.orbit-rail{position:fixed;inset:0 auto 0 0;width:142px;padding:24px 12px;background:var(--orbit-panel);border-right:1px solid var(--orbit-line);display:flex;flex-direction:column;gap:12px;z-index:30;overflow-y:auto}
+.orbit-rail{position:fixed;inset:0 auto 0 0;width:142px;padding:24px 12px;background:var(--orbit-panel);border-right:1px solid var(--orbit-line);display:flex;flex-direction:column;gap:12px;z-index:30;overflow-y:auto;overflow-x:hidden}
 .orbit-logo{text-align:center;color:var(--orbit-muted);letter-spacing:.22em;font-size:11px;font-weight:750;margin-bottom:12px}
 .orbit-power-area{display:grid;justify-items:center;gap:12px;text-align:center}
 .orbit-nav{display:grid;gap:4px}
@@ -207,8 +207,8 @@ body.orbit{--bg:var(--orbit-bg);--panel:var(--orbit-panel);--line:var(--orbit-li
 <div class="tab-panel" hidden="" id="tab-knx" role="tabpanel" aria-labelledby="settings-tab-knx">
 <section><h2>Ligação KNX</h2><div class="grid" id="knx"></div></section>
 <section><h2>Validar grupos KNX</h2><p>Verifica os endereços dos canais ativos antes de guardar. Não envia telegramas nem altera a configuração.</p><button id="validateKnx" type="button">Validar endereços KNX</button><pre aria-live="polite" id="knxValidation" role="status"></pre></section>
-<section><h2>Sensores · envio</h2><p>Mostram-se os canais selecionados em Configurações.</p><div id="channels"></div></section>
-<section id="heatKnxSection"><h2>Piso radiante · receção e comandos</h2><p>Temperatura e setpoint recebidos; pedido, comandos e feedback separados por divisão/circuito.</p><div class="plan-fields" id="zoneKnxFields"></div><h3>Saídas KNX · circuitos e bomba</h3><div class="plan-fields" id="circuitKnxFields"></div></section>
+<section><h2>Sensores · envio</h2><p>Seleciona os canais em Funcionalidades. Sonda 1 = entrada de água quente; sonda 2 = retorno. Cada uma publica em °C (DPT 9.001), por período ou variação, e responde a pedidos de leitura KNX.</p><div id="channels"></div></section>
+<section id="heatKnxSection"><h2>Piso radiante · receção e comandos</h2><p>Temperatura e setpoint recebidos; pedido, comandos e feedback separados por divisão/circuito.</p><fieldset><legend>Aquecimento geral · DPT 1.001</legend><div class="grid" id="globalHeatingKnx"></div><p>0: para todas as divisões. 1: ativa todas em automático, respeitando setpoints e proteções. O estado indica o pedido geral; não confirma a bomba ou válvulas. Deixa ambos vazios para desativar. Guarda com o botão abaixo.</p><button id="saveGlobalHeating" type="button">Guardar mapa do aquecimento</button></fieldset><div class="plan-fields" id="zoneKnxFields"></div><h3>Saídas KNX · circuitos e bomba</h3><div class="plan-fields" id="circuitKnxFields"></div></section>
 <section hidden="" id="thermostatKnxSection"><h2>Termóstato · grupos KNX</h2><div id="thermostatKnx"></div></section>
 <section><h2>Actuadores locais · comando e feedback</h2><div id="relayKnx"></div></section>
 <section><h2>Inputs locais · envio</h2><div id="inputKnx"></div></section><section><h2>Terminal KNX</h2><p>Últimos telegramas recebidos e envio manual. Enfileirar um telegrama não confirma a atuação.</p><pre aria-live="polite" class="knx-console" id="knxConsole">A aguardar telegramas…</pre><div class="grid"><label>Grupo KNX<input id="knxGroup" placeholder="3/4/10"/></label><label>Operação<select id="knxOperation"><option value="read">Ler grupo</option><option value="switch">Escrever DPT 1.001</option><option value="float">Escrever DPT 9.xxx</option></select></label><label hidden="" id="knxValueLabel">Valor<input id="knxValue" placeholder="0 ou 1"/></label></div><button id="knxSend" type="button">Enviar ao KNX</button></section></div>
@@ -433,6 +433,8 @@ function visibility(){if(!cfg)return;const mode=$('profileMode').value==='thermo
 function validateKnxFields(){
  const problems=[],valid=s=>{const m=s.trim().match(/^(\d{1,3})\/(\d{1,3})\/(\d{1,3})$/);return !!m&&+m[1]<=15&&+m[2]<=7&&+m[3]<=255&&!(+m[1]===0&&+m[2]===0&&+m[3]===0)};
  const check=(id,label,required)=>{const el=$(id),v=el?.value.trim()||'';if((required&&!v)||(v&&!valid(v)))problems.push(label+': '+(v?'"'+v+'" inválido':'grupo obrigatório'));};
+ const globalCommand=$('heatGlobalCommand')?.value.trim()||'',globalStatus=$('heatGlobalStatus')?.value.trim()||'';
+ if($('profileMode')?.value!=='thermostat'&&(globalCommand||globalStatus)){check('heatGlobalCommand','Aquecimento geral · comando',true);check('heatGlobalStatus','Aquecimento geral · estado',true);if(globalCommand===globalStatus)problems.push('Comando e estado geral devem ser diferentes');}
  for(let i=0;i<5;i++)if($('channelEnabled'+i)?.checked)check(i+'_group','Sensor '+(i+1),true);
  if($('profileMode')?.value==='thermostat')for(const [id,label]of [['thermostatSetpointGroup','Termóstato · setpoint'],['thermostatDemandGroup','Termóstato · pedido'],['thermostatFeedbackGroup','Termóstato · feedback']])check(id,label,true);
  for(let i=0;i<4;i++){
@@ -588,6 +590,7 @@ function renderHeatStatus(){
 async function refreshHeat(){heatingPlan=await api('/api/heating/status');renderHeatStatus();}
 function captureHeating(){
  const h=heatingDraft;if(!h)return;
+ h.control.globalCommand=$('heatGlobalCommand').value.trim();h.control.globalStatus=$('heatGlobalStatus').value.trim();
  h.control.enabled=$('heatEnabled').checked;h.control.openMs=durationForApi('openMs',$('heatOpen').value);h.control.maxAgeMs=durationForApi('maxAgeMs',$('heatAge').value);h.control.serviceMs=durationForApi('serviceMs',$('heatService').value);h.control.pauseMs=durationForApi('pauseMs',$('heatPause').value);
  h.zones=h.zones.map((_,i)=>$('zone'+i).value.trim());
  h.control.rooms=h.control.rooms.map((r,i)=>({...Object.fromEntries(['enable','status','temperature','setpoint'].map(k=>[k,$('hz'+i+k).value.trim()])),external:$('hz'+i+'external').checked,bmeFallback:$('hz'+i+'bmeFallback').checked,margin:$('hz'+i+'margin').value}));
@@ -608,10 +611,13 @@ function heatingControlForSave(zones,control){
  return {...control,rooms};
 }
 $('saveHeating').onclick=async()=>{if(busy||!heatingDraft)return;if(setpointEdits.size||thermoEdit){show('Aguarda o envio e a confirmação dos setpoints antes de guardar.');return;}busy=true;try{captureHeating();const {zones,circuits,control}=heatingDraft;const payload={zones,circuits,control:heatingControlForSave(zones,control)};await waitForSafeSave(()=>adminApi('/api/heating/layout',{method:'POST',headers:{'Content-Type':'application/json','X-CSRF-Token':csrf},body:JSON.stringify(payload)}),'Mapa do aquecimento guardado após feedback OFF. O ESP está a reiniciar.');}catch(e){show('Mapa do aquecimento não guardado: '+e.message);}finally{busy=false;}};
+$('saveGlobalHeating').onclick=()=>$('saveHeating').click();
 function renderHeating(reset=true){
  if(!heatingPlan)return;
  renderHeatStatus();if(reset)heatingDraft=JSON.parse(JSON.stringify(heatingPlan));const h=heatingDraft;
- for(const id of ['heatSettings','zoneFields','zoneKnxFields','circuitFields','circuitKnxFields'])$(id).textContent='';
+ for(const id of ['heatSettings','zoneFields','zoneKnxFields','circuitFields','circuitKnxFields','globalHeatingKnx'])$(id).textContent='';
+ field('globalHeatingKnx','heatGlobalCommand','Grupo KNX · comando geral',h.control.globalCommand||'');
+ field('globalHeatingKnx','heatGlobalStatus','Grupo KNX · estado geral',h.control.globalStatus||'');
  field('heatSettings','heatEnabled','Ativar controlo KNX do coletor',h.control.enabled,'checkbox');
  field('heatSettings','heatOpen','Tempo de abertura das válvulas (s)',durationForUi('openMs',h.control.openMs),'number','0.1');
  field('heatSettings','heatService','Tempo de serviço da bomba (min)',durationForUi('serviceMs',h.control.serviceMs??900000),'number','1');
@@ -695,8 +701,8 @@ function render(){
  field('sensorFeature','bmeEnabled','Ativar BME280',cfg.bmeEnabled,'checkbox');
  for(let i=0;i<2;i++)field('hardware','rom'+i,'ROM da sonda '+(i+1),cfg.rom[i]);
  $('channels').textContent='';cfg.channels.forEach((c,i)=>{
-  const b=field('sensorFeature','channelEnabled'+i,['Temperatura BME280','Humidade BME280','Pressão BME280','DS18B20 1','DS18B20 2'][i]+' · enviar KNX',c.enabled,'checkbox');b.onchange=visibility;
-  const f=document.createElement('fieldset');const title=document.createElement('legend');title.textContent=['Temperatura BME280 · °C','Humidade · %','Pressão · Pa','DS18B20 1 · °C','DS18B20 2 · °C'][i];f.append(title);$('channels').append(f);
+  const b=field('sensorFeature','channelEnabled'+i,['Temperatura BME280','Humidade BME280','Pressão BME280','Entrada de água quente · DS18B20 1','Retorno · DS18B20 2'][i]+' · enviar KNX',c.enabled,'checkbox');b.onchange=visibility;
+  const f=document.createElement('fieldset');const title=document.createElement('legend');title.textContent=['Temperatura BME280 · °C','Humidade · %','Pressão · Pa','Entrada de água quente · °C · DPT 9.001','Retorno · °C · DPT 9.001'][i];f.append(title);$('channels').append(f);
   const g=document.createElement('div');g.id='ch'+i;g.className='grid';f.append(g);for(const [key,label,type,step]of cs)field(g.id,i+'_'+key,label,durationForUi(key,c[key]),type,step);
  });
 }

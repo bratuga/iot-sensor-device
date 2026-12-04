@@ -27,7 +27,7 @@ const layout = {
 const config = {
   schema: 2, name: 'orbit-teste', ssid: 'Rede original', showDiagnostics: true,
   wifiDhcp: true, wifiIp: '192.168.1.80', wifiMask: '255.255.255.0', wifiGateway: '192.168.1.1',
-  wifiDns: '1.1.1.1', ntpServer: 'pool.ntp.org', timezone: 'WET0WEST,M3.5.0/1,M10.5.0',
+  wifiDns: '1.1.1.1', ntpServer: 'pool.ntp.org', ntpSecondary: 'time.cloudflare.com', timezone: 'WET0WEST,M3.5.0/1,M10.5.0',
   knxEnabled: true, gateway: '192.168.1.12', port: 3671, rate: 5,
   bmeEnabled: true, sda: 23, scl: 22, bmeAddress: 119, oneWire: 27, rom: ['',''],
   oledEnabled: false, oledSda: 4, oledScl: 15, oledAddress: 60, oledReset: 16, oledHeight: 64, sampleMs: 5000,
@@ -60,7 +60,7 @@ async function device(context, mode = 'collector') {
     const body=post&&headers['content-type']?.startsWith('application/json')?req.postDataJSON():null;
     requests.push({ pathname, post, body, headers });
     const json=(value,status=200)=>route.fulfill({json:value,status});
-    const protectedPath=/^\/api\/(config|diagnostics|network|backup|knx|update|restart)(?:\/|$)/.test(pathname)
+    const protectedPath=/^\/api\/(config|diagnostics|network|backup|knx|update|restart|time)(?:\/|$)/.test(pathname)
       || pathname==='/api/heating/layout' || /^\/api\/admin\/(password|logout)$/.test(pathname);
     if(protectedPath&&!admin) return json({error:'Inicia sessão'},401);
     if(post&&pathname!=='/api/admin/login'&&headers['x-csrf-token']!=='orbit-test-csrf') {
@@ -80,6 +80,7 @@ async function device(context, mode = 'collector') {
         if(++powerAttempts===1)return json({error:'Operação em curso'},409);
         Object.assign(power,{powerEnabled:body.enabled,powerCanToggle:false,powerLevel:'warning',powerLabel:'A parar'});
         return json({accepted:true});
+      case '/api/time': return json({valid:true,localTime:'2026-12-04 20:00:00 WET',syncState:'synced',rtcAvailable:false,storageAvailable:true});
       case '/api/history': return json({synced:true,storage:true,records:[[epoch-171200,30,25,21,64,0],[epoch-170000,31,26,21,65,1],[epoch-86200,31,25,22,65,1],[epoch-85000,32,25,22,66,0],[epoch-2400,32,25,22,65,0],[epoch-1200,33,24,23,64,1]]});
       case '/api/heating/status': return json(layout);
       case '/api/heating/layout': return json(post?{pending:true}:layout,post?202:200);
@@ -161,6 +162,21 @@ async function openTab(page, name) {
       assert.equal(await page.locator('#toggleHeat').getAttribute('aria-checked'),'true');
       assert.doesNotMatch(await page.locator('#collectorCard').innerText(),/Feedback ON KNX confirmado|Tempo de serviço ·/);
       await checkLayout(page,width+'-painel');
+      // A rotating square used to enlarge the rail's horizontal scroll area.
+      for(const ms of [0,500,1000,1500,2000,3000,4000,5000,6000,7000]){
+        const bounds=await page.evaluate(ms=>{
+          const ring=document.querySelector('.rail-power-ring');
+          for(const animation of ring.getAnimations()){animation.pause();animation.currentTime=ms;}
+          const rail=document.querySelector('.orbit-rail');
+          return {railWidth:rail.clientWidth,railScroll:rail.scrollWidth,
+            pageWidth:document.documentElement.clientWidth,pageScroll:document.documentElement.scrollWidth,
+            clipped:getComputedStyle(document.getElementById('railPower')).overflowX};
+        },ms);
+        assert.equal(bounds.clipped,'hidden');
+        assert(bounds.railScroll<=bounds.railWidth+1,width+': animated rail overflow at '+ms);
+        assert(bounds.pageScroll<=bounds.pageWidth+1,width+': animated page overflow at '+ms);
+      }
+
       if(width===390){
         const button=page.locator('#railPower'),theme=page.locator('#orbitTheme'),notice=page.locator('#railPowerNotice');
         const box=await button.boundingBox(),navBox=await page.locator('.orbit-nav').boundingBox();
@@ -229,8 +245,16 @@ async function openTab(page, name) {
       }
       assert.equal(await page.locator('#hz0margin').inputValue(),'0,3');
       if(width===1440){
+        await openTab(page,'knx');
+        await page.locator('#heatGlobalCommand').fill('3/0/200');
+        await page.locator('#heatGlobalStatus').fill('3/0/201');
+        await openTab(page,'features');
         await page.locator('#hz0margin').fill('0,4');await page.locator('#saveHeating').click();await msg(page,'Mapa do aquecimento guardado');
         assert.equal(sim.requests.find(x=>x.pathname==='/api/heating/layout'&&x.post).body.control.rooms[0].margin,0.4);
+        const sentLayout=sim.requests.find(x=>x.pathname==='/api/heating/layout'&&x.post).body;
+        assert.equal(sentLayout.control.globalCommand,'3/0/200');
+        assert.equal(sentLayout.control.globalStatus,'3/0/201');
+
         await page.locator('#sensorKnxSettings').click();await visible(page,'#tab-knx');
         assert.equal(await page.locator('input[id="0_group"]').evaluate(el=>el===document.activeElement),true);
         await page.locator('#validateKnx').click();assert.match(await page.locator('#knxValidation').innerText(),/válidos/);
@@ -253,6 +277,11 @@ async function openTab(page, name) {
         await page.locator('#restoreFile').setInputFiles({name:'teste.json',mimeType:'application/json',buffer:Buffer.from(JSON.stringify(backup))});
         await page.locator('#restore').click();await msg(page,'Backup restaurado');
         await page.locator('#firmware').setInputFiles({name:'teste.bin',mimeType:'application/octet-stream',buffer:Buffer.from('fixture somente')});
+        await page.locator('#update').click();await msg(page,'Selecione uma aplicação');
+        assert.equal(sim.requests.filter(x=>x.pathname==='/api/update').length,0);
+        const firmware=Buffer.alloc(392);firmware[0]=0xe9;firmware[1]=1;firmware.writeUInt32LE(0xabcd5432,32);
+        firmware.write('IOTFW01',288);firmware.write('iot-sensor-device',296);firmware.write('sensor-esp32',328);firmware.write('0.3.23-heating-knx',360);
+        await page.locator('#firmware').setInputFiles({name:'firmware.bin',mimeType:'application/octet-stream',buffer:firmware});
         await page.locator('#update').click();await msg(page,'Atualização concluída');
         const ota=sim.requests.find(x=>x.pathname==='/api/update');assert.match(ota.headers['content-type'],/multipart\/form-data/);assert.equal(ota.headers['x-admin-session'],'browser-test-session');
         await page.locator('#restartDevice').click();await msg(page,'A reiniciar');
