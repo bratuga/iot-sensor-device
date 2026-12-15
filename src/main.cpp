@@ -5,13 +5,16 @@
 #include "OrbitLog.h"
 #include <DNSServer.h>
 #include "Config.h"
+#include "SettingsCommit.h"
 #include "ConfigJournal.h"
 #include "History.h"
+#include "PumpHistory.h"
 #include "ReadingTrend.h"
 #include <SPIFFS.h>
 #include <time.h>
 #include <sys/time.h>
 #include "HeatingCore.h"
+#include "HeatingGlobal.h"
 #include "HeatingRuntime.h"
 #include "HeatingSnapshot.h"
 #include "HeatingReadPlan.h"
@@ -71,6 +74,9 @@ enum class ConfigSavePhase : uint8_t { Idle, Stopping, Saved, Failed };
 ConfigSavePhase configSavePhase = ConfigSavePhase::Idle;
 bool pendingHeatingSave = false, pendingHeatingRestart = false;
 String pendingHeatingBody;
+std::unique_ptr<Config> pendingGeneralConfig;
+String otaRejectReason;
+int otaRejectStatus=400;
 String configSaveMessage;
 uint32_t configSaveStartedAt = 0, configRestartAt = 0;
 constexpr uint32_t ConfigShutdownTimeoutMs = 90000;
@@ -124,11 +130,14 @@ void loadHeatingRequest() {
 heating::PumpThermalSupervisor pumpThermalGuard;
 struct HeatConfig {
  bool enabled=false;
+ uint16_t globalCommand=0, globalStatus=0;
  uint16_t command[9]={}, feedback[9]={}, enable[MaxRooms]={}, status[MaxRooms]={}, temperature[MaxRooms]={}, setpoint[MaxRooms]={};
  bool external[MaxRooms]={}, bmeFallback[MaxRooms]={};
  float margin[MaxRooms]={};
  uint32_t openMs=120000, maxAgeMs=300000, serviceMs=900000, pauseMs=300000;
 } hc;
+bool globalStatusDirty=true, globalReadCommand=false, globalReadStatus=false;
+bool requestHeatingControl(bool on, bool allRooms, String& why);
 heating::ZoneInput hz[MaxRooms];
 heating::ZoneInput effective[MaxRooms];
 bool roomStatusDirty[MaxRooms]={}, roomReadCommand[MaxRooms]={}, roomReadStatus[MaxRooms]={};
@@ -193,11 +202,39 @@ bool saveHistory(const history::Data &data){
   if(!ok||!readHistoryFile(slot,verified,actual)||actual!=seq||memcmp(&verified,&data,sizeof(data)))return false;
   historySlot=int(slot);historySeq=seq;return true;
 }
+pumphistory::Data pumpHistory;
+uint32_t pumpHistorySeq=0,pumpHistoryWriteAt=0;
+int pumpHistorySlot=-1;
+bool pumpHistoryDirty=false,pumpHistorySession=false;
+bool readPumpHistory(unsigned slot,pumphistory::Data& out,uint32_t& seq){
+ File f=SPIFFS.open(slot?"/pump1.bin":"/pump0.bin","r");if(!f)return false;
+ configjournal::Header h{};
+ if(f.size()!=sizeof(h)+sizeof(out)||f.read(reinterpret_cast<uint8_t*>(&h),sizeof(h))!=sizeof(h)||
+    h.length!=sizeof(out)||f.read(reinterpret_cast<uint8_t*>(&out),sizeof(out))!=sizeof(out)||
+    !configjournal::valid(h,sizeof(h)+sizeof(out),reinterpret_cast<const char*>(&out))||!pumphistory::valid(out))return false;
+ seq=h.sequence;return true;
+}
+void loadPumpHistory(){
+ if(!historyStorage)return;
+ std::unique_ptr<pumphistory::Data>a(new pumphistory::Data),b(new pumphistory::Data);
+ uint32_t x=0,y=0;bool av=readPumpHistory(0,*a,x),bv=readPumpHistory(1,*b,y);
+ if(av||bv){
+  unsigned slot=configjournal::newest(av,x,bv,y);pumpHistory=slot?*b:*a;pumpHistorySeq=slot?y:x;pumpHistorySlot=int(slot);
+  // Close the previous session at its last persisted observation, not at reboot time.
+  if(pumpHistory.count)pumphistory::observe(pumpHistory,pumpHistory.observedUntil+1,pumphistory::Unknown);
+ }
+}
+void observePumpHistory(pumphistory::State state){
+ time_t now=time(nullptr);if(!historyTimeSynced(now)||!historyStorage)return;
+ if(pumphistory::observe(pumpHistory,uint32_t(now),state))pumpHistoryDirty=true;
+ pumpHistorySession=true;
+}
 void historyLoop(uint32_t now){
   if(!historyStorage||!sensor::elapsed(now,bootAt,2000)||!sensor::elapsed(now,historyRetry,60000))return;
   time_t t=time(nullptr);if(!historyTimeSynced(t))return;
-  history::Record r{};r.time=uint32_t(t);const unsigned indexes[]={3,4,0,1};bool any=false;
-  for(unsigned i=0;i<4;i++){bool ok=fresh(indexes[i],now);r.value[i]=history::encode(readings[indexes[i]].value,ok);any|=r.value[i]!=history::Missing;}
+  history::Record r{};r.time=uint32_t(t);const unsigned indexes[]={3,4,0};bool any=false;
+  r.value[3]=history::Missing; // Reserved legacy humidity slot; no longer sampled.
+  for(unsigned i=0;i<3;i++){bool ok=fresh(indexes[i],now);r.value[i]=history::encode(readings[indexes[i]].value,ok);any|=r.value[i]!=history::Missing;}
   r.value[4]=heat.output[heating::Runtime::Pump].known ? (heat.output[heating::Runtime::Pump].reported ? 1 : 0) : history::Missing;
   if(!any)return;
   history::Data next=historyData;if(!history::add(next,r))return;
@@ -274,6 +311,24 @@ class Events : public knxip::Listener {
   }
 } events;
 knxip::TunnelClient tunnel(transport, events);
+void pumpHistoryLoop(uint32_t now){
+ const bool known=!config.thermostatMode&&hc.enabled&&tunnel.state()==knxip::State::Connected&&heat.output[8].known;
+ observePumpHistory(known?(heat.output[8].reported?pumphistory::On:pumphistory::Off):pumphistory::Unknown);
+ if(!pumpHistorySession||!historyStorage||
+    (!pumpHistoryDirty&&!sensor::elapsed(now,pumpHistoryWriteAt,history::Interval*1000UL))||
+    !sensor::elapsed(now,pumpHistoryWriteAt,1000))return;
+ pumpHistoryWriteAt=now;
+ unsigned slot=pumpHistorySlot==0?1:0;uint32_t seq=pumpHistorySeq+1;
+ configjournal::Header h{configjournal::Magic,seq,sizeof(pumpHistory),configjournal::crc32(reinterpret_cast<const char*>(&pumpHistory),sizeof(pumpHistory))};
+ File f=SPIFFS.open(slot?"/pump1.bin":"/pump0.bin","w");if(!f)return;
+ bool ok=f.write(reinterpret_cast<const uint8_t*>(&h),sizeof(h))==sizeof(h)&&
+   f.write(reinterpret_cast<const uint8_t*>(&pumpHistory),sizeof(pumpHistory))==sizeof(pumpHistory);
+ f.flush();f.close();
+ std::unique_ptr<pumphistory::Data>verified(new pumphistory::Data);uint32_t actual=0;
+ if(ok&&readPumpHistory(slot,*verified,actual)&&actual==seq&&!memcmp(verified.get(),&pumpHistory,sizeof(pumpHistory))){
+  pumpHistorySlot=int(slot);pumpHistorySeq=seq;pumpHistoryDirty=false;
+ }else orbitSerial().println("Historico da bomba: falha ao guardar");
+}
 const char *stateName() {
   switch (tunnel.state()) {
   case knxip::State::Stopped:
@@ -294,6 +349,7 @@ const char *stateName() {
 void Events::onEvent(knxip::Event e, uint16_t detail) {
   lastEvent = "Evento KNX " + String(int(e)) + " / " + String(detail);
   if (e == knxip::Event::Connected) {
+    globalStatusDirty=true;
     thermoPendingToken=0;powerThermoOffSent=powerThermoOffSeen=powerThermoOffAck=false;
     thermoDirty = thermoSetpointDirty = true;
     thermoPending = thermoFeedbackKnown = false;
@@ -823,6 +879,14 @@ bool heatingSafe() {
  for (unsigned i=0;i<8;++i) if(heatingLayout.zone[i]>=0&&hc.command[i]&&!heat.confirmed(i,false,millis())) return false;
  return true;
 }
+String otaBlockReason(){
+ if(updating||restarting||configSavePhase==ConfigSavePhase::Stopping||configSavePhase==ConfigSavePhase::Saved)
+   return "Dispositivo ocupado; aguarda a operacao em curso";
+ if(!heatingSafe())
+   return heat.armed?"Desliga o controlo do aquecimento antes de atualizar e aguarda feedback OFF da bomba e dos circuitos":
+     "A aguardar feedback OFF da bomba e dos circuitos; o firmware ainda nao foi enviado";
+ return "";
+}
 bool thermostatSafe() {
  return !config.thermostatMode || ((!config.thermostatOn||powerState.paused) && !thermoDemand &&
          !thermoPending && ((thermoSaveOffCommandSent && thermoSaveOffFeedbackSeen)||
@@ -863,6 +927,34 @@ const char *configSaveStateName() {
     default:return "idle";
   }
 }
+// The map remains in its existing NVS key; general settings retain their
+// verified two-file SPIFFS journal. Verify both and undo the map on failure.
+struct SettingsStore {
+  struct Snapshot { bool exists=false; String body; };
+  const Config *next;
+  explicit SettingsStore(const Config *value):next(value){}
+  bool snapshot(Snapshot &previous) {
+    Preferences p;
+    if(!p.begin("heating",false))return false;
+    previous.exists=p.isKey("layout");
+    previous.body=p.getString("layout", "");p.end();
+    return !previous.exists || !previous.body.isEmpty();
+  }
+  bool writeMap(const String &body) {
+    Preferences p;
+    if(!p.begin("heating",false))return false;
+    const bool saved=p.putString("layout",body)==body.length();p.end();
+    if(!saved||!p.begin("heating",true))return false;
+    const bool verified=p.getString("layout", "")==body;p.end();return verified;
+  }
+  bool restore(const Snapshot &previous) {
+    if(previous.exists)return writeMap(previous.body);
+    Preferences p;if(!p.begin("heating",false))return false;
+    if(p.isKey("layout"))p.remove("layout");
+    const bool removed=!p.isKey("layout");p.end();return removed;
+  }
+  bool saveGeneral() { return next && saveConfig(*next); }
+};
 void configSaveLoop(uint32_t now) {
   if(configSavePhase==ConfigSavePhase::Stopping){
     const bool ready=config.thermostatMode?thermostatSafe():heatingSafe();
@@ -874,21 +966,24 @@ void configSaveLoop(uint32_t now) {
       return;
     }
     if(ready){
-      Preferences p;
-      bool saved=false;
-      if(p.begin("heating",false)){
-        saved=p.putString("layout",pendingHeatingBody)==pendingHeatingBody.length();
-        p.end();
-      }
-      if(!saved){
+      SettingsStore store(pendingGeneralConfig.get());
+      const bool combined=bool(pendingGeneralConfig);
+      const auto result=settings::commit(store,pendingHeatingBody,combined);
+      if(result!=settings::CommitResult::Saved){
+        pendingGeneralConfig.reset();pendingHeatingSave=false;pendingHeatingBody="";
         configSavePhase=ConfigSavePhase::Failed;
-        configSaveMessage="Falha ao gravar o mapa do aquecimento na memória; as saídas ficaram paradas. Tenta novamente.";
-        orbitSerial().println("Aquecimento: falha ao gravar mapa apos confirmar OFF");
+        configSaveMessage=result==settings::CommitResult::RollbackFailed?
+          "Falha ao gravar e repor o mapa anterior. As saídas ficaram paradas; verifica a memória antes de reiniciar.":
+          "Falha ao gravar/verificar as configurações. O ESP não vai reiniciar; o mapa anterior foi conservado.";
+        orbitSerial().println(configSaveMessage);
         return;
       }
-      pendingHeatingSave=false;
+      if(combined)config=*pendingGeneralConfig;
+      pendingGeneralConfig.reset();pendingHeatingBody="";pendingHeatingSave=false;
       configSavePhase=ConfigSavePhase::Saved;
-      configSaveMessage="Feedback OFF confirmado; mapa do aquecimento gravado. O ESP vai reiniciar.";
+      configSaveMessage=combined?
+        "Feedback OFF confirmado; configuração e mapa do aquecimento gravados. O ESP vai reiniciar.":
+        "Feedback OFF confirmado; mapa do aquecimento gravado. O ESP vai reiniciar.";
       configRestartAt=now;
       orbitSerial().println("Aquecimento: feedback OFF confirmado, mapa gravado e a reiniciar");
       return;
@@ -908,6 +1003,7 @@ void configSaveLoop(uint32_t now) {
           "Tempo esgotado: não chegou confirmação OFF da bomba ou de um circuito. A configuração não foi gravada."):
         "Tempo esgotado sem ligação KNX; não foi possível confirmar as saídas OFF. A configuração não foi gravada.";
       if(pendingHeatingRestart){pendingHeatingRestart=false;configSaveMessage="Reinício cancelado: falta confirmação OFF no KNX.";}
+      pendingGeneralConfig.reset();pendingHeatingBody="";pendingHeatingSave=false;
       orbitSerial().println(configSaveMessage);
     }
     return;
@@ -915,7 +1011,8 @@ void configSaveLoop(uint32_t now) {
   if(configSavePhase==ConfigSavePhase::Saved&&!restarting&&sensor::elapsed(now,configRestartAt,2500))
     scheduleRestart();
 }
-bool parseHeatConfig(JsonDocument &d, HeatConfig &n, String *why=nullptr) {
+bool parseHeatConfig(JsonDocument &d, HeatConfig &n, String *why=nullptr, const Config *candidate=nullptr) {
+ const Config &settings=candidate?*candidate:config;
  if (!d.containsKey("control")) return true; // migrate mapping-only configuration
  JsonObject c=d["control"];
  if(!c["enabled"].is<bool>())return false;
@@ -924,17 +1021,24 @@ bool parseHeatConfig(JsonDocument &d, HeatConfig &n, String *why=nullptr) {
  if(n.openMs<1000||n.openMs>600000||n.maxAgeMs<10000||n.maxAgeMs>3600000||
     n.serviceMs<60000||n.serviceMs>86400000||n.pauseMs<60000||n.pauseMs>86400000)return false;
  if(!c["actuators"].is<JsonArray>()||!c["rooms"].is<JsonArray>()||c["actuators"].size()!=9||c["rooms"].size()!=d["zones"].size())return false;
- uint16_t used[82]={}; unsigned count=0;
+ uint16_t used[84]={}; unsigned count=0;
  auto group=[&](JsonVariant v,uint16_t &g){
+   if(v.isNull()){g=0;return true;}
    String text=v.as<String>();
    if(text.isEmpty()){g=0;return true;}
    if(!sensor::parseGroup(text.c_str(),g)||!g)return false;
    for(unsigned i=0;i<count;++i)if(used[i]==g)return false;
-   for(const auto&r:config.relay){uint16_t x;if(r.enabled&&((sensor::parseGroup(r.commandGroup.c_str(),x)&&x==g)||(sensor::parseGroup(r.feedbackGroup.c_str(),x)&&x==g)))return false;}
-   for(const auto&r:config.channel){uint16_t x;if(r.enabled&&sensor::parseGroup(r.group.c_str(),x)&&x==g)return false;}
-   for(const auto&in:config.input){uint16_t x;if(in.enabled&&sensor::parseGroup(in.group.c_str(),x)&&x==g)return false;}
+   for(const auto&r:settings.relay){uint16_t x;if(r.enabled&&((sensor::parseGroup(r.commandGroup.c_str(),x)&&x==g)||(sensor::parseGroup(r.feedbackGroup.c_str(),x)&&x==g)))return false;}
+   for(const auto&r:settings.channel){uint16_t x;if(r.enabled&&sensor::parseGroup(r.group.c_str(),x)&&x==g)return false;}
+   for(const auto&in:settings.input){uint16_t x;if(in.enabled&&sensor::parseGroup(in.group.c_str(),x)&&x==g)return false;}
    used[count++]=g;return true;
  };
+ for(const char* key:{"globalCommand","globalStatus"})if(c.containsKey(key)&&!c[key].is<const char*>())return false;
+ if(!group(c["globalCommand"],n.globalCommand)||!group(c["globalStatus"],n.globalStatus)||
+    bool(n.globalCommand)!=bool(n.globalStatus)){
+   if(why)*why="Comando geral: indica dois grupos KNX válidos, distintos e exclusivos, ou deixa ambos vazios.";
+   return false;
+ }
  for(unsigned i=0;i<9;++i)if(!group(c["actuators"][i]["command"],n.command[i])||!group(c["actuators"][i]["feedback"],n.feedback[i]))return false;
  for(unsigned i=0;i<d["zones"].size();++i)if(!group(c["rooms"][i]["enable"],n.enable[i])||!group(c["rooms"][i]["status"],n.status[i])||!group(c["rooms"][i]["temperature"],n.temperature[i])||!group(c["rooms"][i]["setpoint"],n.setpoint[i]))return false;
  for(unsigned i=0;i<d["zones"].size();++i){
@@ -1031,12 +1135,46 @@ String heatingBlockReason() {
   if(!heat.armed)return "Pronto. Carrega em Ativar controlo e escolhe as divisoes.";
   return "Controlo ativo.";
 }
+bool requestHeatingControl(bool on, bool allRooms, String& why) {
+ if(config.thermostatMode||!hc.enabled||updating||restarting||
+    configSavePhase==ConfigSavePhase::Stopping||configSavePhase==ConfigSavePhase::Saved){
+   why="Aquecimento indisponivel neste modo";return false;
+ }
+ const auto result=heating::requestControl(heat,heatingRequested,heatingResumePending,on,
+   powerState.paused,pumpThermalGuard.paused(),millis(),persistHeatingRequest,
+   []{pumpThermalGuard.cancelResume();});
+ globalStatusDirty=true;
+ if(result!=heating::RequestResult::Accepted){
+   why=result==heating::RequestResult::StorageFailure?"Falha ao guardar o estado do aquecimento":
+     powerState.paused?"Liga primeiro o comando geral":heatingBlockReason();
+   return false;
+ }
+ if(allRooms)for(unsigned i=0;i<roomCount;++i){
+   zoneEnabled[i]=on;zoneMode[i]=on?0:1;roomStatusDirty[i]=true;
+   heatCacheDirty=heatCacheUrgent=true;
+ }
+ for(unsigned i=0;i<roomCount;++i)roomStatusDirty[i]=true;
+ return true;
+}
 void heatingTelegram(const knxip::Telegram &t) {
  if(!hc.enabled)return;
+ if(t.group&&t.group==hc.globalCommand&&t.operation==knxip::Operation::Write){
+   bool on;String why;
+   if(t.asBool(on)){
+     if(requestHeatingControl(on,true,why))orbitSerial().println(on?"KNX: aquecimento geral ON; divisões em automático":"KNX: aquecimento geral OFF");
+     else orbitSerial().println("KNX: comando geral recusado: "+why);
+   }
+   return;
+ }
+ if(t.operation==knxip::Operation::Read){
+   if(hc.globalCommand&&t.group==hc.globalCommand)globalReadCommand=true;
+   if(hc.globalStatus&&t.group==hc.globalStatus)globalReadStatus=true;
+ }
  uint32_t now=millis();bool b;
  if(t.operation!=knxip::Operation::Read){
   for(unsigned i=0;i<9;++i)if(heat.active(i)&&t.group==hc.feedback[i]&&t.asBool(b)){
    if(powerState.paused)heat.reportWhileOff(i,b,now);else heat.report(i,b,now);
+   if(i==8)observePumpHistory(b?pumphistory::On:pumphistory::Off);
   }
   for(unsigned i=0;i<roomCount;++i){
    if(t.group==hc.enable[i]&&t.asBool(b)){zoneEnabled[i]=b;if(zoneMode[i]!=0)zoneMode[i]=b?2:1;roomStatusDirty[i]=true;heatCacheDirty=heatCacheUrgent=true;}
@@ -1112,7 +1250,14 @@ void heatingLoop(uint32_t now) {
  static bool hadFault=false;
  if(heat.fault&&!hadFault)orbitSerial().println("Aquecimento: "+heatingBlockReason());
  hadFault=heat.fault;
+ static bool lastGlobal=false;
+ const bool globalOn=heatingRequested&&!powerState.paused;
+ if(globalOn!=lastGlobal){lastGlobal=globalOn;globalStatusDirty=true;}
  if(!link)return;
+ uint8_t globalValue=globalOn?1:0;
+ if(globalReadCommand&&hc.globalCommand&&tunnel.respond(hc.globalCommand,&globalValue,1,true)==knxip::Result::Queued)globalReadCommand=false;
+ if(globalReadStatus&&hc.globalStatus&&tunnel.respond(hc.globalStatus,&globalValue,1,true)==knxip::Result::Queued)globalReadStatus=false;
+ if(globalStatusDirty&&hc.globalStatus&&tunnel.writeBool(hc.globalStatus,globalOn)==knxip::Result::Queued)globalStatusDirty=false;
  for(unsigned i=0;i<roomCount;++i){
    uint8_t value=zoneEnabled[i];
    if(roomReadCommand[i]&&hc.enable[i]&&tunnel.respond(hc.enable[i],&value,1,true)==knxip::Result::Queued)roomReadCommand[i]=false;
@@ -1150,7 +1295,7 @@ void heatingJson(JsonDocument &d, bool includeConfig=true) {
     configSavePhase!=ConfigSavePhase::Stopping&&configSavePhase!=ConfigSavePhase::Saved&&heat.canArm(millis());d["faultOutput"]=heat.faultOutput;
   d["armed"]=heat.armed;d["controlRequested"]=heatingRequested;d["resumePending"]=heatingResumePending;d["fault"]=heat.fault;d["controlMessage"]=heatingBlockReason();d["valuesSaved"]=heatCacheSaveOk&&!heatCacheDirty;
   JsonObject control;
-  if(includeConfig){control=d.createNestedObject("control");control["enabled"]=hc.enabled;control["openMs"]=hc.openMs;control["maxAgeMs"]=hc.maxAgeMs;control["serviceMs"]=hc.serviceMs;control["pauseMs"]=hc.pauseMs;
+  if(includeConfig){control=d.createNestedObject("control");control["enabled"]=hc.enabled;control["globalCommand"]=hc.globalCommand?groupText(hc.globalCommand):"";control["globalStatus"]=hc.globalStatus?groupText(hc.globalStatus):"";control["openMs"]=hc.openMs;control["maxAgeMs"]=hc.maxAgeMs;control["serviceMs"]=hc.serviceMs;control["pauseMs"]=hc.pauseMs;
     JsonArray aa=control.createNestedArray("actuators");
     for(unsigned i=0;i<9;++i){auto a=aa.createNestedObject();a["command"]=hc.command[i]?groupText(hc.command[i]):"";a["feedback"]=hc.feedback[i]?groupText(hc.feedback[i]):"";}}
   JsonArray rr=includeConfig?control.createNestedArray("rooms"):d.createNestedArray("rooms");
@@ -1228,10 +1373,16 @@ void setupWeb() {
   web.on("/", HTTP_GET, serveUi);
   web.on("/config.html", HTTP_GET, serveUi);
   web.on("/api/history", HTTP_GET, [] {
-    DynamicJsonDocument d(32768);time_t now=time(nullptr);bool synced=historyTimeSynced(now);
+    DynamicJsonDocument d(65536);time_t now=time(nullptr);bool synced=historyTimeSynced(now);
     d["synced"]=synced;d["storage"]=historyStorage;JsonArray rows=d.createNestedArray("records");
     if(synced)for(unsigned i=0;i<historyData.count;i++){const auto &r=historyData.records[i];if(!history::visible(r.time,uint32_t(now)))continue;
-      JsonArray a=rows.createNestedArray();a.add(r.time);for(unsigned j=0;j<5;++j){int16_t v=r.value[j];if(v==history::Missing)a.add(nullptr);else if(j==4)a.add(v);else a.add(float(v)/100.0f);}}
+      JsonArray a=rows.createNestedArray();a.add(r.time);for(unsigned j=0;j<5;++j){int16_t v=j==3?history::Missing:r.value[j];if(v==history::Missing)a.add(nullptr);else if(j==4)a.add(v);else a.add(float(v)/100.0f);}}
+    JsonArray events=d.createNestedArray("pumpEvents");
+    if(synced)for(unsigned i=0;i<pumpHistory.count;++i){
+      const auto&e=pumpHistory.events[i];if(e.time>uint32_t(now))continue;
+      auto row=events.createNestedArray();row.add(e.time);row.add(e.state);
+    }
+    d["pumpObservedUntil"]=pumpHistory.observedUntil;
     if(d.overflowed()){error(500,"Historico demasiado grande");return;}sendJson(d);
   });
   web.on("/api/history/time", HTTP_POST, [] {
@@ -1272,6 +1423,7 @@ void setupWeb() {
       if(why.isEmpty()) why="Configuracao do aquecimento invalida. Verifica os tempos e os grupos KNX (em falta, invalidos ou repetidos).";
       error(400,why);return;
     }
+    pendingGeneralConfig.reset();
     pendingHeatingBody=body;
     pendingHeatingSave=true;
     configSavePhase=ConfigSavePhase::Stopping;
@@ -1326,21 +1478,8 @@ void setupWeb() {
     if(web.arg("plain").length()>256||deserializeJson(d,web.arg("plain"))){error(400,"Pedido invalido");return;}
     String action=d["action"]|"";
     if(action=="refresh"){heatReadSweep.start(roomCount);heatPoll=millis()-500;}
-    else if(action=="stop"){
-      const bool wasRequested=heatingRequested;
-      heatingRequested=heatingResumePending=false;
-      pumpThermalGuard.cancelResume();heat.stop(millis());
-      if(wasRequested&&!persistHeatingRequest(false)){error(500,"Controlo parado, mas não foi possível guardar o estado OFF.");return;}
-    }
-    else if(action=="arm"){
-      if(powerState.paused){error(409,"Liga primeiro o comando geral");return;}
-      if(pumpThermalGuard.paused()){error(409,heatingBlockReason());return;}
-      const uint32_t now=millis();
-      if(!heat.canArm(now)){error(409,heatingBlockReason());return;}
-      if(!heatingRequested&&!persistHeatingRequest(true)){error(500,"Não foi possível guardar a ativação do controlo.");return;}
-      heatingRequested=true;heatingResumePending=false;
-      heat.arm(now);
-      for(unsigned i=0;i<roomCount;++i){roomStatusDirty[i]=true;}
+    else if(action=="stop"||action=="arm"){
+      String why;if(!requestHeatingControl(action=="arm",false,why)){error(409,why);return;}
     }
     else if(action=="room"&&heat.armed&&d["index"].is<unsigned>()&&d["mode"].is<int>()){
       unsigned i=d["index"];int mode=d["mode"];if(i>=roomCount||mode<0||mode>2){error(400,"Divisao/modo invalido");return;}zoneMode[i]=mode;zoneEnabled[i]=mode!=1;roomStatusDirty[i]=true;heatCacheDirty=heatCacheUrgent=true;
@@ -1432,11 +1571,11 @@ void setupWeb() {
       return;
     }
     String body = web.arg("plain");
-    if (body.length() > 10000) {
+    if (body.length() > 26000) {
       error(413, "Configuracao demasiado grande");
       return;
     }
-    DynamicJsonDocument d(12288);
+    DynamicJsonDocument d(28672);
     if (deserializeJson(d, body)) {
       error(400, "JSON invalido");
       return;
@@ -1448,8 +1587,30 @@ void setupWeb() {
       return;
     }
     for(unsigned i=0;i<roomCount;++i)if(setpointPending[i]){error(409,"Aguarda confirmacao do setpoint KNX");return;}
+    if(d.containsKey("heating")){
+      if(config.thermostatMode||next.thermostatMode){error(409,"Guarda o mapa em modo de piso radiante");return;}
+      if(!d["heating"].is<JsonObject>()){error(400,"Mapa do aquecimento invalido");return;}
+      DynamicJsonDocument hd(16384);hd.set(d["heating"]);
+      heating::RuntimeLayout layout;String names[MaxRooms];HeatConfig control;
+      if(hd.overflowed()||!parseHeating(hd,layout,names)||!parseHeatConfig(hd,control,&why,&next)){
+        error(400,why.isEmpty()?"Mapa/grupos KNX do aquecimento invalidos":why);return;
+      }
+      if(thermoPending){error(409,"Aguarda confirmacao do termostato");return;}
+      pendingGeneralConfig.reset(new(std::nothrow) Config(next));
+      if(!pendingGeneralConfig){error(503,"Memoria insuficiente para guardar");return;}
+      pendingHeatingBody="";serializeJson(hd,pendingHeatingBody);
+      pendingHeatingSave=true;pendingHeatingRestart=false;
+      configSaveStartedAt=millis();configSavePhase=ConfigSavePhase::Stopping;
+      configSaveMessage="A parar a bomba e os circuitos; aguarda feedback OFF para guardar todas as configurações…";
+      pumpThermalGuard.cancelResume();heat.stop(configSaveStartedAt);
+      for(unsigned i=0;i<4;++i)if(config.relay[i].enabled)setRelay(i,false);
+      saveHeatingValues(true);
+      StaticJsonDocument<256> response;response["pending"]=true;response["message"]=configSaveMessage;
+      sendJson(response,202);return;
+    }
     if(hc.enabled&&!next.thermostatMode){
-      uint16_t groups[82];unsigned n=0;
+      uint16_t groups[84];unsigned n=0;
+      groups[n++]=hc.globalCommand;groups[n++]=hc.globalStatus;
       for(unsigned i=0;i<9;++i){groups[n++]=hc.command[i];groups[n++]=hc.feedback[i];}
       for(unsigned i=0;i<roomCount;++i){groups[n++]=hc.enable[i];groups[n++]=hc.status[i];groups[n++]=hc.temperature[i];groups[n++]=hc.setpoint[i];}
       for(unsigned i=0;i<n;++i){uint16_t g;
@@ -1677,22 +1838,36 @@ void setupWeb() {
     if(updating||!orbitTime::synchronize(config.timezone.c_str(),config.ntpServer.c_str(),config.ntpSecondary.c_str())){error(409,"Sem Wi-Fi ou sincronizacao/OTA em curso");return;}
     orbitSerial().println("AUDIT: sincronizacao NTP pedida");web.send(202,"application/json","{\"pending\":true}");
   });
+  web.on("/api/update/status",HTTP_GET,[]{
+    if(!auth())return;
+    StaticJsonDocument<512>d;String reason=otaBlockReason();
+    d["ready"]=reason.isEmpty();d["reason"]=reason;
+    d["maxSize"]=ESP.getFreeSketchSpace();sendJson(d);
+  });
   web.on("/api/update",HTTP_POST,[]{
     if(!mutation()){otaUpload.abort();updating=uploadAllowed=updateOk=false;return;}
     const bool ok=uploadAllowed&&updateOk&&otaUpload.finish();
+    // Preserve the actual failure before abort() replaces it with "interrompida".
+    String reason=otaRejectReason;
+    if(!ok&&reason.isEmpty())reason=otaUpload.error();
+    if(!ok&&reason.isEmpty())reason="Atualizacao nao iniciada";
+    if(!ok&&uploadAllowed&&Update.hasError())reason+=" (SDK: "+String(Update.errorString())+")";
+    const int status=otaRejectStatus;
     uploadAllowed=false;updating=false;updateOk=false;
-    if(!ok){otaUpload.abort();error(400,"Firmware incompativel, incompleto ou invalido");return;}
+    if(!ok){otaUpload.abort();orbitSerial().println("OTA recusada: "+reason);error(status,reason);return;}
     web.send(200,"application/json","{\"updated\":true}");scheduleRestart();
   },[]{
     HTTPUpload& u=web.upload();
     if(u.status==UPLOAD_FILE_START){
-      if(updating){otaUpload.abort();updateOk=false;return;}
-      uploadAllowed=updateOk=false;
-      if(!authenticated()||web.header("X-CSRF-Token")!=csrf||restarting||!heatingSafe())return;
+      if(updating){otaRejectReason="Envia apenas um ficheiro de firmware por atualizacao";otaRejectStatus=409;otaUpload.abort();updateOk=false;return;}
+      uploadAllowed=updateOk=false;otaRejectReason="";otaRejectStatus=400;
+      if(!authenticated()||web.header("X-CSRF-Token")!=csrf){otaRejectReason="Sessao invalida; volta a entrar nas Configuracoes";otaRejectStatus=403;return;}
+      otaRejectReason=otaBlockReason();
+      if(!otaRejectReason.isEmpty()){otaRejectStatus=409;return;}
       uploadAllowed=true;updating=true;lastUploadAt=millis();saveHeatingValues(true);tunnel.stop(millis());
       updateOk=otaUpload.start(size_t(web.header("X-Firmware-Size").toInt()));
     }else if(u.status==UPLOAD_FILE_WRITE&&uploadAllowed){lastUploadAt=millis();pollTunnel(lastUploadAt);if(updateOk)updateOk=otaUpload.write(u.buf,u.currentSize);}
-    else if(u.status==UPLOAD_FILE_ABORTED){otaUpload.abort();updating=uploadAllowed=updateOk=false;}
+    else if(u.status==UPLOAD_FILE_ABORTED){otaRejectReason="Upload interrompido; volta a selecionar o firmware.bin e tenta novamente";otaUpload.abort();updating=uploadAllowed=updateOk=false;}
   });
   web.onNotFound([] {
     error(404, "Nao encontrado");
@@ -1774,7 +1949,7 @@ void setup() {
 #ifdef LOCAL_WIFI_PASSWORD
   if (config.wifiPassword.isEmpty()) config.wifiPassword = LOCAL_WIFI_PASSWORD;
 #endif
-  loadHistory();
+  loadHistory();loadPumpHistory();
   orbitTime::begin(config.timezone.c_str(),config.ntpServer.c_str(),config.ntpSecondary.c_str());
   loadHeating();
   loadPowerState();
@@ -1814,7 +1989,7 @@ void loop() {
     const uint32_t sampledAt=millis();
     sampleSensors(sampledAt);
     for(unsigned i=0;i<2;++i)ambientTrend[i].sample(sampledAt,readings[i].value,fresh(i,sampledAt));
-    historyLoop(sampledAt);
+    historyLoop(sampledAt);pumpHistoryLoop(sampledAt);
     inputLoop(millis());
     thermostatLoop(millis());
     heatingLoop(millis());

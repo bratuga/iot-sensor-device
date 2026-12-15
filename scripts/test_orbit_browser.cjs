@@ -9,7 +9,7 @@ const html = fs.readFileSync(path.join(__dirname, '../include/WebUi.h'), 'utf8')
   .split('R"HTML(')[1].split(')HTML"')[0];
 const origin = 'http://orbit.test';
 const zones = ['Quarto principal', 'Quarto de hóspedes', 'Casa de banho principal', 'Casa de banho', 'Closet'];
-const layout = {
+const initialLayout = {
   zones, outputsEnabled: true, armed: true, canArm: true, pumpState: 'ligado',
   pumpPhase: 'service', pumpRemainingMs: 500000, pumpPhaseTotalMs: 900000,
   controlMessage: 'Controlo ativo.',
@@ -24,10 +24,10 @@ const layout = {
     actuators: Array.from({ length: 9 }, (_, i) => ({ command: '5/0/' + (i+1), feedback: '5/1/' + (i+1) })),
   },
 };
-const config = {
+const initialConfig = {
   schema: 2, name: 'orbit-teste', ssid: 'Rede original', showDiagnostics: true,
   wifiDhcp: true, wifiIp: '192.168.1.80', wifiMask: '255.255.255.0', wifiGateway: '192.168.1.1',
-  wifiDns: '1.1.1.1', ntpServer: 'pool.ntp.org', timezone: 'WET0WEST,M3.5.0/1,M10.5.0',
+  wifiDns: '1.1.1.1', ntpServer: 'pool.ntp.org', ntpSecondary: 'time.cloudflare.com', timezone: 'WET0WEST,M3.5.0/1,M10.5.0',
   knxEnabled: true, gateway: '192.168.1.12', port: 3671, rate: 5,
   bmeEnabled: true, sda: 23, scl: 22, bmeAddress: 119, oneWire: 27, rom: ['',''],
   oledEnabled: false, oledSda: 4, oledScl: 15, oledAddress: 60, oledReset: 16, oledHeight: 64, sampleMs: 5000,
@@ -43,13 +43,16 @@ const config = {
   inputs: Array.from({ length: 4 }, (_, i) => ({ name: 'Entrada '+(i+1), enabled: i === 0, gpio: 32+i, activeLow: true, group: '8/1/'+(i+1) })),
 };
 const logs = ['1.1.1 → 3/1/1 · 21,5 °C'];
-const backup = { format: 'iot-sensor-backup-v1', config, heating: layout };
+const backup = { format: 'iot-sensor-backup-v1', config:initialConfig, heating:initialLayout };
 const epoch = Math.floor(Date.now()/1000);
 
 async function device(context, mode = 'collector') {
+  const config=structuredClone(initialConfig),layout=structuredClone(initialLayout);
+  let pending=null;const save={fail:false};
   const requests = [], violations = [];
   const thermostat = { name: 'Quarto', on: true, demand: true, setpoint: 22, temperature: 20.5, temperatureValid: true, pending: false, knxConnected: true };
   let loggedIn = false, scans = 0, powerAttempts = 0;
+  const ota={ready:true,reason:"",maxSize:1966080};
   const power={powerEnabled:true,powerCanToggle:true,powerLevel:'ok',powerLabel:'',cpuMHz:240,heapUsePct:42};
   await context.route(origin+'/**', async route => {
     const req = route.request(), pathname = new URL(req.url()).pathname;
@@ -60,7 +63,7 @@ async function device(context, mode = 'collector') {
     const body=post&&headers['content-type']?.startsWith('application/json')?req.postDataJSON():null;
     requests.push({ pathname, post, body, headers });
     const json=(value,status=200)=>route.fulfill({json:value,status});
-    const protectedPath=/^\/api\/(config|diagnostics|network|backup|knx|update|restart)(?:\/|$)/.test(pathname)
+    const protectedPath=/^\/api\/(config|diagnostics|network|backup|knx|update|restart|time)(?:\/|$)/.test(pathname)
       || pathname==='/api/heating/layout' || /^\/api\/admin\/(password|logout)$/.test(pathname);
     if(protectedPath&&!admin) return json({error:'Inicia sessão'},401);
     if(post&&pathname!=='/api/admin/login'&&headers['x-csrf-token']!=='orbit-test-csrf') {
@@ -80,11 +83,24 @@ async function device(context, mode = 'collector') {
         if(++powerAttempts===1)return json({error:'Operação em curso'},409);
         Object.assign(power,{powerEnabled:body.enabled,powerCanToggle:false,powerLevel:'warning',powerLabel:'A parar'});
         return json({accepted:true});
-      case '/api/history': return json({synced:true,storage:true,records:[[epoch-171200,30,25,21,64,0],[epoch-170000,31,26,21,65,1],[epoch-86200,31,25,22,65,1],[epoch-85000,32,25,22,66,0],[epoch-2400,32,25,22,65,0],[epoch-1200,33,24,23,64,1]]});
+      case '/api/update/status': return json(ota);
+      case '/api/time': return json({valid:true,localTime:'2026-12-04 20:00:00 WET',syncState:'synced',rtcAvailable:false,storageAvailable:true});
+      case '/api/history': return json({synced:true,storage:true,pumpEvents:[[epoch-2400,2],[epoch-1800,1],[epoch-600,2]],pumpObservedUntil:epoch,records:[[epoch-171200,30,25,21,64,0],[epoch-170000,31,26,21,65,1],[epoch-86200,31,25,22,65,1],[epoch-85000,32,25,22,66,0],[epoch-2400,32,25,22,65,0],[epoch-1200,33,24,23,64,1]]});
       case '/api/heating/status': return json(layout);
-      case '/api/heating/layout': return json(post?{pending:true}:layout,post?202:200);
-      case '/api/config': return json(post?{saved:true,reboot:true}:{config:{...config,thermostatMode:mode==='thermostat'}});
-      case '/api/config/save-status': return json({state:'saved'});
+      case '/api/heating/layout':
+        if(!post)return json(layout);
+        pending={heating:body};return json({pending:true},202);
+      case '/api/config':
+        if(!post)return json({config:{...config,thermostatMode:mode==='thermostat'}});
+        if(body.heating){pending=body;return json({pending:true},202);}
+        Object.assign(config,body);return json({saved:true,reboot:true});
+      case '/api/config/save-status':
+        if(save.fail){pending=null;return json({state:'failed',message:'Sem feedback OFF; configuração não gravada'});}
+        if(pending){
+          const {heating,...general}=pending;Object.assign(config,general);
+          Object.assign(layout,heating);pending=null;
+        }
+        return json({state:'saved'});
       case '/api/admin/login':
         if(body.password!=='valid-fixture-password')return json({error:'Utilizador ou palavra-passe incorretos'},401);
         loggedIn=true;return json({session:'browser-test-session'});
@@ -106,7 +122,7 @@ async function device(context, mode = 'collector') {
       default: violations.push('Unexpected request '+pathname);return json({error:'Mock: not found'},404);
     }
   });
-  return { requests, violations, power };
+  return { requests, violations, power, ota, save };
 }
 
 async function checkLayout(page, label) {
@@ -161,6 +177,21 @@ async function openTab(page, name) {
       assert.equal(await page.locator('#toggleHeat').getAttribute('aria-checked'),'true');
       assert.doesNotMatch(await page.locator('#collectorCard').innerText(),/Feedback ON KNX confirmado|Tempo de serviço ·/);
       await checkLayout(page,width+'-painel');
+      // A rotating square used to enlarge the rail's horizontal scroll area.
+      for(const ms of [0,500,1000,1500,2000,3000,4000,5000,6000,7000]){
+        const bounds=await page.evaluate(ms=>{
+          const ring=document.querySelector('.rail-power-ring');
+          for(const animation of ring.getAnimations()){animation.pause();animation.currentTime=ms;}
+          const rail=document.querySelector('.orbit-rail');
+          return {railWidth:rail.clientWidth,railScroll:rail.scrollWidth,
+            pageWidth:document.documentElement.clientWidth,pageScroll:document.documentElement.scrollWidth,
+            clipped:getComputedStyle(document.getElementById('railPower')).overflowX};
+        },ms);
+        assert.equal(bounds.clipped,'hidden');
+        assert(bounds.railScroll<=bounds.railWidth+1,width+': animated rail overflow at '+ms);
+        assert(bounds.pageScroll<=bounds.pageWidth+1,width+': animated page overflow at '+ms);
+      }
+
       if(width===390){
         const button=page.locator('#railPower'),theme=page.locator('#orbitTheme'),notice=page.locator('#railPowerNotice');
         const box=await button.boundingBox(),navBox=await page.locator('.orbit-nav').boundingBox();
@@ -205,11 +236,12 @@ async function openTab(page, name) {
       assert.match(await page.locator('#sensorReadings').innerText(),/Sem leitura/);
       await checkLayout(page,width+'-sensores');
       await page.locator('#viewHistory').click();await visible(page,'#historyChart path');
-      await visible(page,'#humidityChart path');
+      assert.equal(await page.locator('#humidityChart').count(),0);
+      assert.equal(await page.locator('#historyChart [data-pump-interval]').count(),2);
       const zoom=await page.locator('#temperatureScroll').evaluate(el=>el.scrollWidth/el.clientWidth);
       assert(Math.abs(zoom-24)<0.05);
       await page.locator('#temperatureScroll').evaluate(el=>{el.scrollLeft=el.clientWidth*5;});
-      await page.waitForFunction(()=>Math.abs(document.getElementById('temperatureScroll').scrollLeft-document.getElementById('humidityScroll').scrollLeft)<2);
+      assert((await page.locator('#temperatureScroll').evaluate(el=>el.scrollLeft))>0);
       await checkLayout(page,width+'-historico');
       await page.locator('#viewHelp').click();await visible(page,'#helpArea');await checkLayout(page,width+'-ajuda');
       await page.goBack();await visible(page,'#historyArea');assert.equal(await page.locator('#viewHistory').getAttribute('aria-current'),'page');
@@ -228,9 +260,40 @@ async function openTab(page, name) {
         await openTab(page,tab);await checkLayout(page,width+'-'+tab);
       }
       assert.equal(await page.locator('#hz0margin').inputValue(),'0,3');
+      await openTab(page,'features');
+      await page.locator('#heatOpen').fill('90');
+      await page.locator('#heatService').fill('20');
+      await page.locator('#heatPause').fill('7');
+      await page.locator('#pumpColdLimitC').fill('32');
+      await page.locator('.settings-actions button').click();await msg(page,'Configuração e mapa');
+      const combined=sim.requests.filter(x=>x.pathname==='/api/config'&&x.post).at(-1).body;
+      assert.equal(combined.heating.control.openMs,90000);
+      assert.equal(combined.heating.control.serviceMs,1200000);
+      assert.equal(combined.heating.control.pauseMs,420000);
+      assert.equal(combined.pumpColdLimitC,32);
+      await page.reload();await visible(page,'#privateSettings');await openTab(page,'features');
+      assert.equal(await page.locator('#heatOpen').inputValue(),'90');
+      assert.equal(await page.locator('#heatService').inputValue(),'20');
+      assert.equal(await page.locator('#heatPause').inputValue(),'7');
+      assert.equal(await page.locator('#pumpColdLimitC').inputValue(),'32');
+      await checkLayout(page,width+'-configuracao-gravada');
+      sim.save.fail=true;await page.locator('#heatOpen').fill('95');
+      await page.locator('.settings-actions button').click();await msg(page,'Sem feedback OFF');
+      assert.equal(await page.locator('#heatOpen').inputValue(),'95');
+      sim.save.fail=false;await page.reload();await visible(page,'#privateSettings');await openTab(page,'features');
+      assert.equal(await page.locator('#heatOpen').inputValue(),'90');
+
       if(width===1440){
+        await openTab(page,'knx');
+        await page.locator('#heatGlobalCommand').fill('3/0/200');
+        await page.locator('#heatGlobalStatus').fill('3/0/201');
+        await openTab(page,'features');
         await page.locator('#hz0margin').fill('0,4');await page.locator('#saveHeating').click();await msg(page,'Mapa do aquecimento guardado');
         assert.equal(sim.requests.find(x=>x.pathname==='/api/heating/layout'&&x.post).body.control.rooms[0].margin,0.4);
+        const sentLayout=sim.requests.find(x=>x.pathname==='/api/heating/layout'&&x.post).body;
+        assert.equal(sentLayout.control.globalCommand,'3/0/200');
+        assert.equal(sentLayout.control.globalStatus,'3/0/201');
+
         await page.locator('#sensorKnxSettings').click();await visible(page,'#tab-knx');
         assert.equal(await page.locator('input[id="0_group"]').evaluate(el=>el===document.activeElement),true);
         await page.locator('#validateKnx').click();assert.match(await page.locator('#knxValidation').innerText(),/válidos/);
@@ -253,6 +316,15 @@ async function openTab(page, name) {
         await page.locator('#restoreFile').setInputFiles({name:'teste.json',mimeType:'application/json',buffer:Buffer.from(JSON.stringify(backup))});
         await page.locator('#restore').click();await msg(page,'Backup restaurado');
         await page.locator('#firmware').setInputFiles({name:'teste.bin',mimeType:'application/octet-stream',buffer:Buffer.from('fixture somente')});
+        await page.locator('#update').click();await msg(page,'Selecione uma aplicação');
+        assert.equal(sim.requests.filter(x=>x.pathname==='/api/update').length,0);
+        const firmware=Buffer.alloc(392);firmware[0]=0xe9;firmware[1]=1;firmware.writeUInt32LE(0xabcd5432,32);
+        firmware.write('IOTFW01',288);firmware.write('iot-sensor-device',296);firmware.write('sensor-esp32',328);firmware.write('0.3.23-heating-knx',360);
+        await page.locator('#firmware').setInputFiles({name:'firmware.bin',mimeType:'application/octet-stream',buffer:firmware});
+        sim.ota.ready=false;sim.ota.reason='Desliga o controlo do aquecimento e aguarda feedback OFF';
+        await page.locator('#update').click();await msg(page,'Desliga o controlo');
+        assert.equal(sim.requests.filter(x=>x.pathname==='/api/update').length,0);
+        sim.ota.ready=true;sim.ota.reason='';
         await page.locator('#update').click();await msg(page,'Atualização concluída');
         const ota=sim.requests.find(x=>x.pathname==='/api/update');assert.match(ota.headers['content-type'],/multipart\/form-data/);assert.equal(ota.headers['x-admin-session'],'browser-test-session');
         await page.locator('#restartDevice').click();await msg(page,'A reiniciar');

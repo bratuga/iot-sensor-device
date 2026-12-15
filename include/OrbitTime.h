@@ -14,7 +14,7 @@ inline void notified(timeval* value){lastSync.store(value->tv_sec);sequence.fetc
 inline void begin(const char* timezone,const char* primary,const char* secondary){
  sntp_set_time_sync_notification_cb(notified);configTzTime(timezone,primary,secondary);
 }
-inline bool valid(){return time(nullptr)>=1704067200;}
+inline bool valid(time_t now=time(nullptr)){return now>=1704067200;}
 inline bool pending(){return requested&&sequence.load()==requestSequence&&uint32_t(millis()-requestAt)<30000;}
 inline const char* state(){
  if(pending())return "pending";
@@ -26,9 +26,17 @@ inline bool synchronize(const char* timezone,const char* primary,const char* sec
  requestSequence=sequence.load();requestAt=millis();requested=true;
  begin(timezone,primary,secondary);return true;
 }
-template<class Json> void status(Json& d){
- time_t now=time(nullptr);tm local{};localtime_r(&now,&local);char label[40];strftime(label,sizeof(label),"%Y-%m-%d %H:%M:%S %Z",&local);d["localTime"]=valid()?label:"";
- d["unix"]=int64_t(now);d["valid"]=valid();d["syncState"]=state();
+template<class Json> void status(Json& d, time_t now=time(nullptr)){
+ tm local{};
+ char label[40]={};
+ const bool clockValid=valid(now)&&localtime_r(&now,&local)!=nullptr;
+ // Keep this a mutable char array assignment: the conditional label : ""
+ // converts it to const char*, which ArduinoJson links to this expired stack.
+ if(clockValid&&strftime(label,sizeof(label),"%Y-%m-%d %H:%M:%S %Z",&local)>0)
+   d["localTime"]=label;
+ else
+   d["localTime"]="";
+ d["unix"]=int64_t(now);d["valid"]=clockValid;d["syncState"]=state();
  d["lastSync"]=int64_t(lastSync.load());d["syncSequence"]=sequence.load();
  d["rtcAvailable"]=false;d["storageAvailable"]=false;
 }

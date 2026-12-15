@@ -17,7 +17,7 @@ static const char WEB_UI[] PROGMEM = R"HTML(<!DOCTYPE html>
 .orbit-power-area>#railPower{
  --rail-ring:var(--orbit-accent);--rail-fill:0%;
  position:relative;display:grid;place-items:center;flex:none;
- width:96px;height:96px;min-height:0;margin:0 auto;padding:0;
+ width:96px;height:96px;min-height:0;margin:0 auto;padding:0;overflow:hidden;
  border:0;border-radius:50%;background:var(--orbit-bg);color:var(--orbit-ink);
  box-shadow:0 0 0 7px color-mix(in srgb,var(--rail-ring),transparent 94%);
  touch-action:none;user-select:none;-webkit-touch-callout:none;
@@ -97,7 +97,7 @@ body.orbit{--bg:var(--orbit-bg);--panel:var(--orbit-panel);--line:var(--orbit-li
 .orbit :is(#heating,#thermostatView){font-size:16px;line-height:normal;--panel:#1b2631;--line:#344351;--accent:#78d9c0;--orbit-bg:#111820;--orbit-raised:#20303c;--orbit-line:#344351;--orbit-ink:#e9f0f7;--orbit-muted:#9eafc2;--orbit-accent:#78d9c0}
 .orbit.light :is(#heating,#thermostatView){--panel:#fff;--line:#bacfc9;--accent:#18755f;--orbit-bg:#edf4f2;--orbit-raised:#deede8;--orbit-line:#bacfc9;--orbit-ink:#18362f;--orbit-muted:#516b62;--orbit-accent:#18755f}
 .orbit .shell{max-width:1380px;margin:0 auto;padding:24px 0;min-width:0}
-.orbit-rail{position:fixed;inset:0 auto 0 0;width:142px;padding:24px 12px;background:var(--orbit-panel);border-right:1px solid var(--orbit-line);display:flex;flex-direction:column;gap:12px;z-index:30;overflow-y:auto}
+.orbit-rail{position:fixed;inset:0 auto 0 0;width:142px;padding:24px 12px;background:var(--orbit-panel);border-right:1px solid var(--orbit-line);display:flex;flex-direction:column;gap:12px;z-index:30;overflow-y:auto;overflow-x:hidden}
 .orbit-logo{text-align:center;color:var(--orbit-ink);font-size:13px;font-weight:650;overflow-wrap:anywhere;margin-bottom:12px}
 .orbit-power-area{display:grid;justify-items:center;gap:12px;text-align:center}
 .orbit-nav{display:grid;gap:4px}
@@ -184,13 +184,12 @@ body.orbit{--bg:var(--orbit-bg);--panel:var(--orbit-panel);--line:var(--orbit-li
 <a id="viewSensors" data-view="sensors" href="/#sensores"><svg aria-hidden="true" viewBox="0 0 24 24"><path d="M10 14V5a2 2 0 0 1 4 0v9a4 4 0 1 1-4 0z"/></svg>Sensores</a>
 <a id="viewHistory" data-view="history" href="/#historico"><svg aria-hidden="true" viewBox="0 0 24 24"><path d="M3 20V10m6 10V6m6 14V12m6 8V3"/></svg>Histórico</a>
 <a id="viewSettings" data-view="settings" href="/config.html"><svg aria-hidden="true" viewBox="0 0 24 24"><path d="M3 6h18M3 18h18M8 3v6m8 6v6"/></svg>Configuração</a></nav><button type="button" id="orbitTheme" class="orbit-theme" role="switch" aria-checked="false" aria-label="Tema claro" title="Alternar tema claro e escuro"><span class="orbit-theme-track" aria-hidden="true"><span>☾</span><span>☀</span></span></button></div>
-<div class="shell"><header class="page-header"><h1 id="deviceName">Sensor KNX</h1><p class="device-status" id="connection">A ligar ao dispositivo…</p></header><div id="msg" role="status"></div><main hidden="" id="helpArea"><section><h2>Ajuda</h2><p>Ativa o controlo geral após confirmar o estado da bomba e dos circuitos.</p><p><strong>Automático:</strong> a divisão pede calor de acordo com a temperatura e o setpoint. Sem temperatura válida ou setpoint, deixa de pedir calor e fica cinzenta. Ao regressar uma leitura válida, o automático retoma se o controlo estiver ativo. Se estiver configurado, o BME serve de alternativa quando falta uma temperatura KNX válida.</p><p><strong>Manual:</strong> o botão de ligar/desligar aparece ao lado do modo. O pedido mantém-se até o desligares, mudares de modo ou o controlo parar por falha.</p><p><strong>Bomba e válvulas:</strong> o ESP envia o comando e aguarda o feedback KNX; a bomba espera o tempo de abertura e faz os ciclos de serviço e pausa definidos. Falhas KNX ou de feedback podem parar o controlo e exigir nova ativação.</p><p><strong>Proteção térmica:</strong> a bomba tem 5 minutos de circulação com água de entrada abaixo do mínimo. Se a água não atingir o limite nesse período, para primeiro a bomba e depois fecha os circuitos, aguarda a pausa configurada e tenta novamente, com uma nova janela de 5 minutos. Se a água de retorno se mantiver acima do limite durante o tempo definido, também pausa. A contagem aparece na barra da bomba. As sondas DS18B20 têm de estar configuradas e a enviar leituras recentes.</p><p><strong>Reiniciar:</strong> aguarda confirmação OFF das saídas. Se o controlo estava ativo, retoma no arranque após confirmar as saídas desligadas.</p><p><strong>Histórico:</strong> regista sensores e amostras do estado da bomba de 20 em 20 minutos. Não participa no controlo.</p><p id="webMcpStatus" role="status">A verificar ferramentas WebMCP…</p></section></main><main id="sensorArea" hidden><section><h2>Sensores</h2><div class="grid" id="sensorReadings"></div></section></main><main hidden id="historyArea"><section class="history-card">
+<div class="shell"><header class="page-header"><h1 id="deviceName">Sensor KNX</h1><p class="device-status" id="connection">A ligar ao dispositivo…</p></header><div id="msg" role="status"></div><main hidden="" id="helpArea"><section><h2>Ajuda</h2><p>Ativa o controlo geral após confirmar o estado da bomba e dos circuitos.</p><p><strong>Automático:</strong> a divisão pede calor de acordo com a temperatura e o setpoint. Sem temperatura válida ou setpoint, deixa de pedir calor e fica cinzenta. Ao regressar uma leitura válida, o automático retoma se o controlo estiver ativo. Se estiver configurado, o BME serve de alternativa quando falta uma temperatura KNX válida.</p><p><strong>Manual:</strong> o botão de ligar/desligar aparece ao lado do modo. O pedido mantém-se até o desligares, mudares de modo ou o controlo parar por falha.</p><p><strong>Bomba e válvulas:</strong> o ESP envia o comando e aguarda o feedback KNX; a bomba espera o tempo de abertura e faz os ciclos de serviço e pausa definidos. Falhas KNX ou de feedback podem parar o controlo e exigir nova ativação.</p><p><strong>Proteção térmica:</strong> a bomba tem 5 minutos de circulação com água de entrada abaixo do mínimo. Se a água não atingir o limite nesse período, para primeiro a bomba e depois fecha os circuitos, aguarda a pausa configurada e tenta novamente, com uma nova janela de 5 minutos. Se a água de retorno se mantiver acima do limite durante o tempo definido, também pausa. A contagem aparece na barra da bomba. As sondas DS18B20 têm de estar configuradas e a enviar leituras recentes.</p><p><strong>Reiniciar:</strong> aguarda confirmação OFF das saídas. Se o controlo estava ativo, retoma no arranque após confirmar as saídas desligadas.</p><p><strong>Histórico:</strong> regista temperaturas de 20 em 20 minutos e as mudanças de feedback da bomba. A faixa mostra os períodos confirmados; os pontos antigos são apenas amostras. Não participa no controlo.</p><p id="webMcpStatus" role="status">A verificar ferramentas WebMCP…</p></section></main><main id="sensorArea" hidden><section><h2>Sensores</h2><div class="grid" id="sensorReadings"></div></section></main><main hidden id="historyArea"><section class="history-card">
 <h2>Histórico</h2><p>Desliza para consultar as últimas 48 horas. Cada ecrã mostra cerca de duas horas. Leituras de 20 em 20 minutos, na hora local do navegador.</p>
 <p id="historyMessage" role="status">A carregar…</p>
 <h3>Temperaturas</h3><div class="history-plot"><svg class="history-axis" id="temperatureAxis" aria-hidden="true"></svg><div class="history-scroll" id="temperatureScroll" tabindex="0" role="region" aria-label="Histórico de temperaturas com deslocação horizontal"><svg aria-label="Temperaturas da ida, retorno e ambiente" class="history-chart" id="historyChart" role="img"></svg></div></div>
-<div class="history-legend"><span style="--c:#ff705c">Sonda 1 · entrada</span><span style="--c:#4db9e7">Sonda 2 · retorno</span><span style="--c:#69d8c3">Temperatura ambiente</span><span style="--c:#d694f5">Bomba ligada · amostra</span></div>
-<h3>Humidade</h3><div class="history-plot"><svg class="history-axis" id="humidityAxis" aria-hidden="true"></svg><div class="history-scroll" id="humidityScroll" tabindex="0" role="region" aria-label="Histórico de humidade com deslocação horizontal"><svg aria-label="Humidade relativa" class="history-chart" id="humidityChart" role="img"></svg></div></div>
-<div class="history-legend"><span style="--c:#efb35a">Humidade relativa</span></div>
+<div class="history-legend"><span style="--c:#ff705c">Sonda 1 · entrada</span><span style="--c:#4db9e7">Sonda 2 · retorno</span><span style="--c:#69d8c3">Temperatura ambiente</span><span style="--c:#d694f5">Bomba ligada · faixa por feedback; pontos antigos por amostra</span></div>
+
 </section></main><main id="dashboardArea"><div class="grid top-tiles" id="readings"></div><section id="heating"><h2>Aquecimento · divisões</h2><div class="orbit-actions"><button class="orbit-action orbit-switch" type="button" id="toggleHeat" role="switch" aria-checked="false" aria-label="Controlo do aquecimento" disabled><span class="orbit-switch-track" aria-hidden="true"></span><span id="toggleHeatLabel">Desligado</span></button><button class="orbit-action" type="button" id="refreshHeat" aria-label="Atualizar valores KNX" title="Reler valores KNX" disabled><svg aria-hidden="true" viewBox="0 0 24 24"><path d="M20 11a8 8 0 1 0-2.3 6M20 5v6h-6"/></svg>Atualizar</button></div><div id="rooms"></div><p id="heatMessage" role="status"></p>
 <article aria-labelledby="collector-title" class="collector-card" id="collectorCard">
 <header class="collector-header"><div class="collector-title-group"><span aria-hidden="true" class="collector-title-icon"><svg viewbox="0 0 24 24"><path d="M4 6h16M4 18h16M7 6v12M12 6v12M17 6v12"></path><circle cx="7" cy="10" r="1.4"></circle><circle cx="12" cy="14" r="1.4"></circle><circle cx="17" cy="9" r="1.4"></circle></svg></span><div><h2 id="collector-title">Coletor de piso radiante</h2><p class="collector-subtitle" id="collectorSubtitle">A carregar circuitos…</p></div></div><span aria-live="polite" class="collector-summary" id="collectorSummary">A aguardar estado KNX</span></header>
@@ -218,8 +217,8 @@ body.orbit{--bg:var(--orbit-bg);--panel:var(--orbit-panel);--line:var(--orbit-li
 <div class="tab-panel" hidden="" id="tab-knx" role="tabpanel" aria-labelledby="settings-tab-knx">
 <section><h2>Ligação KNX</h2><div class="grid" id="knx"></div></section>
 <section><h2>Validar grupos KNX</h2><p>Verifica os endereços dos canais ativos antes de guardar. Não envia telegramas nem altera a configuração.</p><button id="validateKnx" type="button">Validar endereços KNX</button><pre aria-live="polite" id="knxValidation" role="status"></pre></section>
-<section><h2>Sensores · envio</h2><p>Mostram-se os canais selecionados em Configurações.</p><div id="channels"></div></section>
-<section id="heatKnxSection"><h2>Piso radiante · receção e comandos</h2><p>Temperatura e setpoint recebidos; pedido, comandos e feedback separados por divisão/circuito.</p><div class="plan-fields" id="zoneKnxFields"></div><h3>Saídas KNX · circuitos e bomba</h3><div class="plan-fields" id="circuitKnxFields"></div></section>
+<section><h2>Sensores · envio</h2><p>Seleciona os canais em Funcionalidades. Sonda 1 = entrada de água quente; sonda 2 = retorno. Cada uma publica em °C (DPT 9.001), por período ou variação, e responde a pedidos de leitura KNX.</p><div id="channels"></div></section>
+<section id="heatKnxSection"><h2>Piso radiante · receção e comandos</h2><p>Temperatura e setpoint recebidos; pedido, comandos e feedback separados por divisão/circuito.</p><fieldset><legend>Aquecimento geral · DPT 1.001</legend><div class="grid" id="globalHeatingKnx"></div><p>0: para todas as divisões. 1: ativa todas em automático, respeitando setpoints e proteções. O estado indica o pedido geral; não confirma a bomba ou válvulas. Deixa ambos vazios para desativar. Guarda com o botão abaixo.</p><button id="saveGlobalHeating" type="button">Guardar mapa do aquecimento</button></fieldset><div class="plan-fields" id="zoneKnxFields"></div><h3>Saídas KNX · circuitos e bomba</h3><div class="plan-fields" id="circuitKnxFields"></div></section>
 <section hidden="" id="thermostatKnxSection"><h2>Termóstato · grupos KNX</h2><div id="thermostatKnx"></div></section>
 <section><h2>Actuadores locais · comando e feedback</h2><div id="relayKnx"></div></section>
 <section><h2>Inputs locais · envio</h2><div id="inputKnx"></div></section><section><h2>Terminal KNX</h2><p>Últimos telegramas recebidos e envio manual. Enfileirar um telegrama não confirma a atuação.</p><pre aria-live="polite" class="knx-console" id="knxConsole">A aguardar telegramas…</pre><div class="grid"><label>Grupo KNX<input id="knxGroup" placeholder="3/4/10"/></label><label>Operação<select id="knxOperation"><option value="read">Ler grupo</option><option value="switch">Escrever DPT 1.001</option><option value="float">Escrever DPT 9.xxx</option></select></label><label hidden="" id="knxValueLabel">Valor<input id="knxValue" placeholder="0 ou 1"/></label></div><button id="knxSend" type="button">Enviar ao KNX</button></section></div>
@@ -232,7 +231,7 @@ body.orbit{--bg:var(--orbit-bg);--panel:var(--orbit-panel);--line:var(--orbit-li
 <article class="card ntp-panel" id="ntpPanel"><span class="eyebrow">HORA</span><h2>NTP e relógio local</h2><div class="ntp-row"><label for="ntpServer">Servidor NTP</label><input id="ntpServer" maxlength="63" value="pool.ntp.org"/></div><div class="ntp-row"><label for="ntpSecondary">Servidor alternativo</label><input id="ntpSecondary" maxlength="63" value="time.cloudflare.com"/></div><div class="ntp-row"><label for="timezone">Fuso horário</label><select id="timezone"><option value="WET0WEST,M3.5.0/1,M10.5.0">Europe/Lisbon</option><option value="UTC0">UTC</option></select></div><div class="ntp-summary"><div><small>Hora local</small><b id="rtcTimeValid">—</b></div><div><small>RTC externo</small><b id="rtcAvailable">—</b></div><div><small>Histórico interno</small><b id="sdAvailable">—</b></div></div><button type="button" id="syncTime">Sincronizar agora</button><p class="ntp-hint">Utiliza os servidores e o fuso guardados. Guarde primeiro as alterações.</p><p id="timeSyncState" role="status" aria-live="polite"></p></article><section><h2>Backup e restauro</h2><p>O backup inclui a configuração e o mapa KNX, sem passwords. O restauro conserva as passwords atuais e reinicia.</p><button id="export" type="button">Descarregar backup</button><label>Ficheiro de backup JSON<input accept=".json,application/json" id="restoreFile" type="file"/></label><button id="restore" type="button">Restaurar configuração</button></section>
 <section><h2>Atualização de firmware</h2><p>O firmware deve identificar este equipamento e perfil. Ficheiros antigos sem identificação são recusados. Mantém a alimentação.</p><input accept=".bin" id="firmware" type="file"/><p><button id="update" type="button">Instalar atualização OTA</button></p><progress hidden="" id="progress" max="100" value="0"></progress></section>
 <section><h2>Administração</h2><label>Nova palavra-passe<input autocomplete="new-password" id="newAdminPassword" maxlength="63" minlength="10" type="password"/></label><button id="changeAdminPassword" type="button">Alterar palavra-passe</button> <button id="restartDevice" type="button">Reiniciar dispositivo</button></section></div>
-<div class="settings-actions" id="settingsActions"><button type="submit">Guardar configurações e reiniciar</button><p>Ao gravar, o ESP reinicia e confirma OFF no arranque pela ligação KNX configurada.</p></div></form>
+<div class="settings-actions" id="settingsActions"><button type="submit">Guardar configurações e reiniciar</button><p>Guarda também as alterações do aquecimento. Se o mapa mudou, aguarda feedback OFF antes de gravar; nas restantes configurações confirma OFF no arranque.</p></div></form>
 </div></main><footer class="orbit-footer"><span id="orbitVersion">A consultar firmware…</span><a id="viewHelp" data-view="help" href="/#ajuda">Ajuda</a></footer>
 <script data-orbit-controls>// Orbit control adapted from bratuga/iot-vmc-controler main 754e3b0.
 function createOrbitPower(sendPower){
@@ -445,6 +444,8 @@ function visibility(){if(!cfg)return;const mode=$('profileMode').value==='thermo
 function validateKnxFields(){
  const problems=[],valid=s=>{const m=s.trim().match(/^(\d{1,3})\/(\d{1,3})\/(\d{1,3})$/);return !!m&&+m[1]<=15&&+m[2]<=7&&+m[3]<=255&&!(+m[1]===0&&+m[2]===0&&+m[3]===0)};
  const check=(id,label,required)=>{const el=$(id),v=el?.value.trim()||'';if((required&&!v)||(v&&!valid(v)))problems.push(label+': '+(v?'"'+v+'" inválido':'grupo obrigatório'));};
+ const globalCommand=$('heatGlobalCommand')?.value.trim()||'',globalStatus=$('heatGlobalStatus')?.value.trim()||'';
+ if($('profileMode')?.value!=='thermostat'&&(globalCommand||globalStatus)){check('heatGlobalCommand','Aquecimento geral · comando',true);check('heatGlobalStatus','Aquecimento geral · estado',true);if(globalCommand===globalStatus)problems.push('Comando e estado geral devem ser diferentes');}
  for(let i=0;i<5;i++)if($('channelEnabled'+i)?.checked)check(i+'_group','Sensor '+(i+1),true);
  if($('profileMode')?.value==='thermostat')for(const [id,label]of [['thermostatSetpointGroup','Termóstato · setpoint'],['thermostatDemandGroup','Termóstato · pedido'],['thermostatFeedbackGroup','Termóstato · feedback']])check(id,label,true);
  for(let i=0;i<4;i++){
@@ -461,8 +462,8 @@ function dashboard(){view('dashboard');}
 async function openSettings(){view('settings');if(location.pathname!='/config.html')return;$('privateSettings').hidden=true;$('loginPanel').hidden=false;if(!adminSession)return;try{const r=await adminApi('/api/config');cfg=r.config;heatingPlan=await adminApi('/api/heating/layout');render();renderRelays();renderInputs();renderHeating();visibility();const tab=tabFromHash();selectTab(tab);$('loginPanel').hidden=true;$('privateSettings').hidden=false;if(tab==='diagnostics')orbitDiagnostics();}catch(e){$('loginError').textContent=e.message;}}
 $('backDashboard').onclick=dashboard;
 $('restartDevice').onclick=async()=>{if(busy||!confirm('Reiniciar o dispositivo? O coletor aguarda confirmação das saídas desligadas.'))return;busy=true;try{const result=await adminApi('/api/restart',{method:'POST',headers:{'X-CSRF-Token':csrf}});if(result.pending)await waitForSafeSave(()=>result,'A reiniciar o dispositivo…');else show('A reiniciar o dispositivo…');}catch(e){show('Não foi possível reiniciar: '+e.message);}finally{busy=false;}};
-let lastHistoryRows=null,historyPosition=1;
-const historyPanes=[['temperatureScroll','historyChart','temperatureAxis'],['humidityScroll','humidityChart','humidityAxis']];
+let lastHistoryRows=null,lastPumpEvents=[],lastPumpObservedUntil=0,historyPosition=1;
+const historyPanes=[['temperatureScroll','historyChart','temperatureAxis']];
 for(const [source,chart] of historyPanes){
  $(source).onscroll=()=>{
   const pane=$(source),range=pane.scrollWidth-pane.clientWidth;
@@ -474,8 +475,17 @@ for(const [source,chart] of historyPanes){
   }
  };
 }
-function drawHistory(rows){
- lastHistoryRows=rows;
+function pumpHistorySegments(events,observedUntil,start,end){
+ const segments=[];
+ for(let i=0;i<events.length;i++){
+  const [time,state]=events[i];if(state!==2)continue;
+  const from=Math.max(start,time),to=Math.min(end,observedUntil,events[i+1]?.[0]??observedUntil);
+  if(to>from)segments.push([from,to]);
+ }
+ return segments;
+}
+function drawHistory(rows,pumpEvents=lastPumpEvents,observedUntil=lastPumpObservedUntil){
+ lastHistoryRows=rows;lastPumpEvents=pumpEvents;lastPumpObservedUntil=observedUntil;
  const ns='http://www.w3.org/2000/svg',height=232;
  const end=Math.ceil(Date.now()/1800000)*1800,start=end-48*3600;
  const values=rows.flatMap(row=>row.slice(1,4)).filter(Number.isFinite);
@@ -487,7 +497,7 @@ function drawHistory(rows){
   svg.textContent='';axis.textContent='';
   svg.setAttribute('width',width);svg.style.width=width+'px';svg.setAttribute('height',height);svg.setAttribute('viewBox','0 0 '+width+' '+height);
   axis.setAttribute('viewBox','0 0 48 '+height);
-  if(!rows.length)return;
+  if(!rows.length&&!pumpEvents.length)return;
   const x=time=>Math.max(0,Math.min(width,(time-start)*width/(end-start)));
   const min=kind?0:low,max=kind?100:high,y=value=>184-(value-min)/(max-min)*164;
   function el(parent,tag,attrs,content){const n=document.createElementNS(ns,tag);for(const [k,v]of Object.entries(attrs))n.setAttribute(k,String(v));if(content!==undefined)n.textContent=content;parent.append(n);return n;}
@@ -502,7 +512,14 @@ function drawHistory(rows){
    const anchor=t===end?'end':t===start?'start':'middle';
    el(svg,'text',{x:t===end?width-5:t===start?5:px,y:216,fill:'var(--orbit-muted)','text-anchor':anchor,'font-size':11},date.toLocaleString('pt-PT',{day:'2-digit',month:'2-digit',hour:'2-digit',minute:'2-digit'}));
   }
-  if(!kind)for(const row of rows)if(row[5]===1)el(svg,'circle',{cx:x(row[0]),cy:195,r:3.5,fill:'#d694f5'});
+  if(!kind){
+   for(const [from,to]of pumpHistorySegments(pumpEvents,Math.min(observedUntil,Math.floor(Date.now()/1000)),start,end)){
+    const bar=el(svg,'rect',{'data-pump-interval':'true',x:x(from),y:190,width:x(to)-x(from),height:9,rx:2,fill:'#d694f5'});
+    el(bar,'title',{},'Bomba ligada: '+new Date(from*1000).toLocaleString('pt-PT')+' — '+new Date(to*1000).toLocaleString('pt-PT'));
+   }
+   for(const row of rows)if(row[5]===1&&(!pumpEvents.length||row[0]<pumpEvents[0][0]))
+    el(svg,'circle',{cx:x(row[0]),cy:195,r:3.5,fill:'#d694f5'});
+  }
   series[kind].forEach((color,i)=>{
    let line='',previous=null;
    for(const row of rows){
@@ -517,7 +534,7 @@ function drawHistory(rows){
  });
 }
 if(typeof window!=='undefined')window.addEventListener('resize',()=>{if(lastHistoryRows&&!$('historyArea').hidden)drawHistory(lastHistoryRows);});
-async function refreshHistory(){try{let h=await api('/api/history');if(!h.synced){await api('/api/history/time',{method:'POST',headers:{'Content-Type':'application/json','X-CSRF-Token':csrf},body:JSON.stringify({time:Math.floor(Date.now()/1000)})});h=await api('/api/history');}drawHistory(h.records);$('historyMessage').textContent=!h.storage?'Armazenamento do histórico indisponível.':!h.synced?'A aguardar hora válida.':h.records.length?h.records.length+' registos · desliza para consultar as horas anteriores.':'Ainda não há leituras guardadas. A primeira pode demorar até 20 minutos.';}catch(e){$('historyMessage').textContent='Histórico indisponível: '+e.message;}}
+async function refreshHistory(){try{let h=await api('/api/history');if(!h.synced){await api('/api/history/time',{method:'POST',headers:{'Content-Type':'application/json','X-CSRF-Token':csrf},body:JSON.stringify({time:Math.floor(Date.now()/1000)})});h=await api('/api/history');}drawHistory(h.records,h.pumpEvents||[],h.pumpObservedUntil||0);$('historyMessage').textContent=!h.storage?'Armazenamento do histórico indisponível.':!h.synced?'A aguardar hora válida.':h.records.length?h.records.length+' registos · desliza para consultar as horas anteriores.':'Ainda não há leituras guardadas. A primeira pode demorar até 20 minutos.';}catch(e){$('historyMessage').textContent='Histórico indisponível: '+e.message;}}
 for(const [id,name] of [['viewPanel','dashboard'],['viewSensors','sensors'],['viewHistory','history'],['viewHelp','help']]){
  $(id).onclick=e=>{e?.preventDefault();view(name,false);if(location.pathname==='/config.html')return;
   if(typeof history!=='undefined'&&location.hash!=='#'+publicHashes[name])history.pushState(null,'','#'+publicHashes[name]);
@@ -598,8 +615,10 @@ function renderHeatStatus(){
 
 }
 async function refreshHeat(){heatingPlan=await api('/api/heating/status');renderHeatStatus();}
+let savedHeatingPayload=null;
 function captureHeating(){
  const h=heatingDraft;if(!h)return;
+ h.control.globalCommand=$('heatGlobalCommand').value.trim();h.control.globalStatus=$('heatGlobalStatus').value.trim();
  h.control.enabled=$('heatEnabled').checked;h.control.openMs=durationForApi('openMs',$('heatOpen').value);h.control.maxAgeMs=durationForApi('maxAgeMs',$('heatAge').value);h.control.serviceMs=durationForApi('serviceMs',$('heatService').value);h.control.pauseMs=durationForApi('pauseMs',$('heatPause').value);
  h.zones=h.zones.map((_,i)=>$('zone'+i).value.trim());
  h.control.rooms=h.control.rooms.map((r,i)=>({...Object.fromEntries(['enable','status','temperature','setpoint'].map(k=>[k,$('hz'+i+k).value.trim()])),external:$('hz'+i+'external').checked,bmeFallback:$('hz'+i+'bmeFallback').checked,margin:$('hz'+i+'margin').value}));
@@ -619,11 +638,19 @@ function heatingControlForSave(zones,control){
  });
  return {...control,rooms};
 }
-$('saveHeating').onclick=async()=>{if(busy||!heatingDraft)return;if(setpointEdits.size||thermoEdit){show('Aguarda o envio e a confirmação dos setpoints antes de guardar.');return;}busy=true;try{captureHeating();const {zones,circuits,control}=heatingDraft;const payload={zones,circuits,control:heatingControlForSave(zones,control)};await waitForSafeSave(()=>adminApi('/api/heating/layout',{method:'POST',headers:{'Content-Type':'application/json','X-CSRF-Token':csrf},body:JSON.stringify(payload)}),'Mapa do aquecimento guardado após feedback OFF. O ESP está a reiniciar.');}catch(e){show('Mapa do aquecimento não guardado: '+e.message);}finally{busy=false;}};
+function heatingPayload(){
+ captureHeating();
+ const {zones,circuits,control}=heatingDraft;
+ return {zones,circuits:circuits.map(({position,zone})=>({position,zone})),control:heatingControlForSave(zones,control)};
+}
+$('saveHeating').onclick=async()=>{if(busy||!heatingDraft)return;if(setpointEdits.size||thermoEdit){show('Aguarda o envio e a confirmação dos setpoints antes de guardar.');return;}busy=true;try{const payload=heatingPayload();const confirmed=await waitForSafeSave(()=>adminApi('/api/heating/layout',{method:'POST',headers:{'Content-Type':'application/json','X-CSRF-Token':csrf},body:JSON.stringify(payload)}),'Mapa do aquecimento guardado após feedback OFF. O ESP está a reiniciar.');if(confirmed)savedHeatingPayload=JSON.stringify(payload);}catch(e){show('Mapa do aquecimento não guardado: '+e.message);}finally{busy=false;}};
+$('saveGlobalHeating').onclick=()=>$('saveHeating').click();
 function renderHeating(reset=true){
  if(!heatingPlan)return;
  renderHeatStatus();if(reset)heatingDraft=JSON.parse(JSON.stringify(heatingPlan));const h=heatingDraft;
- for(const id of ['heatSettings','zoneFields','zoneKnxFields','circuitFields','circuitKnxFields'])$(id).textContent='';
+ for(const id of ['heatSettings','zoneFields','zoneKnxFields','circuitFields','circuitKnxFields','globalHeatingKnx'])$(id).textContent='';
+ field('globalHeatingKnx','heatGlobalCommand','Grupo KNX · comando geral',h.control.globalCommand||'');
+ field('globalHeatingKnx','heatGlobalStatus','Grupo KNX · estado geral',h.control.globalStatus||'');
  field('heatSettings','heatEnabled','Ativar controlo KNX do coletor',h.control.enabled,'checkbox');
  field('heatSettings','heatOpen','Tempo de abertura das válvulas (s)',durationForUi('openMs',h.control.openMs),'number','0.1');
  field('heatSettings','heatService','Tempo de serviço da bomba (min)',durationForUi('serviceMs',h.control.serviceMs??900000),'number','1');
@@ -651,6 +678,7 @@ function renderHeating(reset=true){
   const knx=document.createElement('fieldset');knx.id='ha'+i;knx.hidden=i<8&&h.circuits[i].zone<0;const title=document.createElement('legend');title.textContent=i===8?'Bomba':'Circuito '+(i+1);knx.append(title);$('circuitKnxFields').append(knx);
   for(const k of ['command','feedback'])field(knx.id,'ha'+i+k,'Grupo KNX · '+(k==='command'?'comando':'feedback'),a[k]);
  });
+ if(reset)savedHeatingPayload=JSON.stringify(heatingPayload());
 }
 function renderRelays(){
  for(const id of ['relayFeature','relayHardware','relayKnx'])$(id).textContent='';
@@ -674,14 +702,14 @@ async function switchRelay(index,on){if(busy)return;busy=true;try{await api('/ap
 function value(id,type){return type==='checkbox'?$(id).checked:type==='number'?Number($(id).value):$(id).value;}
 async function waitForSafeSave(startRequest,successMessage){
  const started=await startRequest();
- if(started&&started.saved){if(location.pathname!='/config.html')dashboard();show(successMessage||'Configuração guardada; ESP a reiniciar.');return;}
+ if(started&&started.saved){if(location.pathname!='/config.html')dashboard();show(successMessage||'Configuração guardada; ESP a reiniciar.');return true;}
  const deadline=Date.now()+100000;let disconnectedAt=0;
  show('A parar a bomba e a aguardar confirmação OFF dos circuitos…');
  while(Date.now()<deadline){
   await new Promise(resolve=>setTimeout(resolve,350));
   try{
    const status=await adminApi('/api/config/save-status');disconnectedAt=0;
-   if(status.state==='saved'){if(location.pathname!='/config.html')dashboard();show(successMessage||status.message||'Configuração guardada; ESP a reiniciar.');return;}
+   if(status.state==='saved'){if(location.pathname!='/config.html')dashboard();show(successMessage||status.message||'Configuração guardada; ESP a reiniciar.');return true;}
    if(status.state==='failed'){const failure=Error(status.message||'A configuração não foi gravada.');failure.saveFailure=true;throw failure;}
    if(status.message)show(status.message);
   }catch(e){
@@ -707,8 +735,8 @@ function render(){
  field('sensorFeature','bmeEnabled','Ativar BME280',cfg.bmeEnabled,'checkbox');
  for(let i=0;i<2;i++)field('hardware','rom'+i,'ROM da sonda '+(i+1),cfg.rom[i]);
  $('channels').textContent='';cfg.channels.forEach((c,i)=>{
-  const b=field('sensorFeature','channelEnabled'+i,['Temperatura BME280','Humidade BME280','Pressão BME280','DS18B20 1','DS18B20 2'][i]+' · enviar KNX',c.enabled,'checkbox');b.onchange=visibility;
-  const f=document.createElement('fieldset');const title=document.createElement('legend');title.textContent=['Temperatura BME280 · °C','Humidade · %','Pressão · Pa','DS18B20 1 · °C','DS18B20 2 · °C'][i];f.append(title);$('channels').append(f);
+  const b=field('sensorFeature','channelEnabled'+i,['Temperatura BME280','Humidade BME280','Pressão BME280','Entrada de água quente · DS18B20 1','Retorno · DS18B20 2'][i]+' · enviar KNX',c.enabled,'checkbox');b.onchange=visibility;
+  const f=document.createElement('fieldset');const title=document.createElement('legend');title.textContent=['Temperatura BME280 · °C','Humidade · %','Pressão · Pa','Entrada de água quente · °C · DPT 9.001','Retorno · °C · DPT 9.001'][i];f.append(title);$('channels').append(f);
   const g=document.createElement('div');g.id='ch'+i;g.className='grid';f.append(g);for(const [key,label,type,step]of cs)field(g.id,i+'_'+key,label,durationForUi(key,c[key]),type,step);
  });
 }
@@ -721,7 +749,17 @@ $('settings').onsubmit=async e=>{e.preventDefault();if(busy)return;if(setpointEd
  next.inputs=(cfg.inputs||[]).map((r,i)=>{const n={...r};for(const[k,,t]of [...isFeature,...isHardware,...isKnx])n[k]=value('in'+i+'_'+k,t);return n;});
  next.rom=[value('rom0'),value('rom1')];
  next.channels=cfg.channels.map((c,i)=>{const n={...c,enabled:$('channelEnabled'+i).checked};for(const[k,,t]of cs)n[k]=durationForApi(k,value(i+'_'+k,t));return n;});
- await applyConfiguration(next,'Configuração guardada. O ESP reinicia e confirma OFF no arranque.');
+ let message='Configuração guardada. O ESP reinicia e confirma OFF no arranque.';
+ if(heatingDraft&&!cfg.thermostatMode){
+  const heating=heatingPayload();
+  if(JSON.stringify(heating)!==savedHeatingPayload){
+   if(next.thermostatMode)throw Error('Guarda primeiro o mapa do aquecimento antes de mudar para termóstato.');
+   next.heating=heating;
+   message='Configuração e mapa do aquecimento guardados após feedback OFF. O ESP está a reiniciar.';
+  }
+ }
+ const confirmed=await applyConfiguration(next,message);
+ if(confirmed&&next.heating)savedHeatingPayload=JSON.stringify(next.heating);
 }catch(e){show(e.message);}finally{busy=false;}};
 $('saveOneWire').onclick=async()=>{if(busy)return;const pin=Number($('oneWire').value);if($('oneWire').value.trim()===''||!Number.isInteger(pin)){show('Indica um GPIO inteiro para DS18B20 (ou -1 para desativar).');return;}busy=true;try{
  const next=JSON.parse(JSON.stringify(cfg));next.oneWire=pin;next.rom=[value('rom0').trim(),value('rom1').trim()];
@@ -735,7 +773,28 @@ $('knxSend').onclick=async()=>{if(busy)return;const operation=$('knxOperation').
  if(operation==='switch'){if(!['0','1'].includes(raw)){show('Para DPT 1.001 usa 0 ou 1.');return;}val=raw==='1';}
  if(operation==='float'){val=Number(raw.replace(',','.'));if(raw===''||!Number.isFinite(val)){show('Indica um valor numérico.');return;}}
  busy=true;try{await adminApi('/api/knx/command',{method:'POST',headers:{'Content-Type':'application/json','X-CSRF-Token':csrf},body:JSON.stringify({group:$('knxGroup').value.trim(),operation,value:val})});show('Telegrama colocado na fila KNX; aguarda confirmação.');}catch(e){show(e.message);}finally{busy=false;}};
-$('update').onclick=async()=>{if(busy)return;const file=$('firmware').files[0];if(!file){show('Seleciona um ficheiro .bin.');return;}let version;try{version=await validateFirmware(file,'iot-sensor-device','sensor-esp32',0);}catch(e){show(e.message);return;}if(!confirm('Instalar '+version+' neste equipamento e reiniciar?'))return;busy=true;const data=new FormData();data.append('firmware',file);const x=new XMLHttpRequest();x.open('POST','/api/update');x.setRequestHeader('X-CSRF-Token',csrf);x.setRequestHeader('X-Admin-Session',adminSession);x.setRequestHeader('X-Firmware-Size',String(file.size));x.upload.onprogress=e=>{if(e.lengthComputable){$('progress').hidden=false;$('progress').value=e.loaded/e.total*100;}};x.onload=()=>{show(x.status===200?'Atualização concluída. O dispositivo vai reiniciar.':'Atualização recusada ou falhou: '+x.responseText);busy=false;};x.onerror=()=>{show('Ligação interrompida. Confirma o estado do dispositivo.');busy=false;};x.send(data);};
+function otaResponseError(text){try{return JSON.parse(text).error||text}catch{return text||'Sem resposta do dispositivo'}}
+$('update').onclick=async()=>{
+ if(busy)return;
+ const file=$('firmware').files[0];
+ if(!file){show('Seleciona um ficheiro .bin.');return;}
+ busy=true;let sent=false;
+ try{
+  const version=await validateFirmware(file,'iot-sensor-device','sensor-esp32',0);
+  const status=await adminApi('/api/update/status');
+  if(!status.ready)throw Error(status.reason||'Desliga o aquecimento e aguarda feedback OFF antes de atualizar.');
+  if(status.maxSize&&file.size>status.maxSize)throw Error('O firmware é maior do que o espaço OTA disponível.');
+  if(!confirm('Instalar '+version+' neste equipamento e reiniciar?'))return;
+  const data=new FormData();data.append('firmware',file);
+  const x=new XMLHttpRequest();x.open('POST','/api/update');
+  x.setRequestHeader('X-CSRF-Token',csrf);x.setRequestHeader('X-Admin-Session',adminSession);
+  x.setRequestHeader('X-Firmware-Size',String(file.size));
+  x.upload.onprogress=e=>{if(e.lengthComputable){$('progress').hidden=false;$('progress').value=e.loaded/e.total*100;}};
+  x.onload=()=>{show(x.status===200?'Atualização concluída. O dispositivo vai reiniciar.':'Atualização recusada: '+otaResponseError(x.responseText));busy=false;};
+  x.onerror=()=>{show('Ligação interrompida. Confirma o estado do dispositivo.');busy=false;};
+  x.send(data);sent=true;
+ }catch(e){show(e.message);}finally{if(!sent)busy=false;}
+};
 function updateClock(){const clock=$('localClock');if(clock)clock.textContent=new Date().toLocaleTimeString('pt-PT',{hour:'2-digit',minute:'2-digit',second:'2-digit'});}
 let thermoEdit=null;
 function renderThermostat(t){
