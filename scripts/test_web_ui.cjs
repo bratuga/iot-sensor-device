@@ -41,8 +41,10 @@ assert(d.getElementById('rooms').textContent.includes('21,5'));assert(d.querySel
 assert.equal(d.querySelector('#rooms .room-thermostat').style.getPropertyValue('--ring-fill'),'43%');
 assert.equal(d.querySelector('#rooms .setpoint-value').textContent,'23,0 °C');
 assert.equal(d.querySelector('#rooms .status').title,d.querySelector('#rooms .status').textContent);
-assert.deepEqual([...d.querySelectorAll('.orbit-nav a')].map(a=>a.textContent),['Painel','Sensores','Histórico','Configuração']);
-assert(d.querySelector('footer #viewHelp'));
+assert.deepEqual([...d.querySelectorAll('.orbit-nav a')].map(a=>a.textContent),['Painel','Sensores','Histórico','Ajuda','Configuração']);
+assert(d.querySelector('.orbit-nav #viewHelp'));
+assert.deepEqual([...d.querySelectorAll('.orbit-nav a')].map(a=>a.id),['viewPanel','viewSensors','viewHistory','viewHelp','viewSettings']);
+assert.equal(d.querySelector('footer #viewHelp'),null);
 d.querySelector('#viewHelp').click();assert.equal(w.location.hash,'#ajuda');assert.equal(d.querySelector('#viewHelp').getAttribute('aria-current'),'page');assert(!d.querySelector('#helpArea').hidden);
 d.querySelector('#viewPanel').click();assert.equal(w.location.hash,'#painel');assert.equal(d.querySelector('#viewPanel').getAttribute('aria-current'),'page');
 w.history.replaceState(null,'','/config.html#hardware');
@@ -178,6 +180,13 @@ console.log('PASS OLED V2 preset, collector width and diagnostic below relays');
  d.getElementById('sensorKnxSettings').click();
  assert(!d.getElementById('tab-knx').hidden);assert(sensorGroupFocused);
  console.log('PASS sensor KNX fields remain reachable after repeated settings renders and checkbox changes');
+ assert.deepEqual([...d.querySelectorAll('#pumpSupplyGuard input')].map(el=>el.id),['pumpColdGuardEnabled','pumpColdLimitC','pumpColdPauseMin']);
+ assert.deepEqual([...d.querySelectorAll('#pumpReturnGuard input')].map(el=>el.id),['pumpReturnGuardEnabled','pumpReturnLimitC','pumpReturnAboveMin','pumpReturnPauseMin']);
+ assert.equal(d.getElementById('pumpColdGuardEnabled').parentElement.textContent,'Proteção Entrada');
+ assert.equal(d.getElementById('pumpReturnGuardEnabled').parentElement.textContent,'Desligar ao atingir temperatura');
+ assert(!d.getElementById('sensorFeature').textContent.includes('enviar KNX'));
+ console.log('PASS thermal protection groups stay separate after rerender; requested labels and sensor labels');
+
  assert.equal(d.getElementById('hz0margin').name,'hz0margin');
  assert.equal(d.getElementById('settings').noValidate,true);
  assert.equal(d.getElementById('hz0margin').name,'hz0margin');
