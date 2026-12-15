@@ -146,7 +146,7 @@ async function checkLayout(page, label) {
   assert.deepEqual(shape.duplicates,[],label+': duplicate IDs');
   assert(shape.scroll<=shape.width+1,label+': horizontal overflow '+JSON.stringify(shape));
   assert.deepEqual(shape.overflowing,[],label+': controls outside viewport');
-  assert.equal(shape.nav.length,4,label+': only four navigation destinations');
+  assert.equal(shape.nav.length,5,label+': five navigation destinations including Help');
   assert(shape.nav.every(Boolean),label+': navigation outside viewport');
   if(process.env.ORBIT_SCREENSHOTS)await page.screenshot({path:path.join(process.env.ORBIT_SCREENSHOTS,label+'.png'),animations:'disabled'});
 }
@@ -162,7 +162,7 @@ async function openTab(page, name) {
   if(process.env.ORBIT_SCREENSHOTS) fs.mkdirSync(process.env.ORBIT_SCREENSHOTS,{recursive:true});
   const browser=await chromium.launch({executablePath:process.env.ORBIT_CHROMIUM,headless:true,args:['--no-sandbox','--disable-dev-shm-usage','--disable-gpu']});
   try{
-    for(const width of [320,390,768,1440]){
+    for(const width of [320,390,768,1091,1255,1440]){
       const context=await browser.newContext({viewport:{width,height:width<500?844:1000},locale:'pt-PT',acceptDownloads:true});
       const sim=await device(context),page=await context.newPage(),errors=[];
       page.on('pageerror',e=>errors.push(e.message));page.on('dialog',d=>d.accept());
@@ -259,8 +259,28 @@ async function openTab(page, name) {
       for(const tab of ['config','diagnostics','hardware','knx','features']){
         await openTab(page,tab);await checkLayout(page,width+'-'+tab);
       }
+      await page.locator('#viewHelp').click();await page.waitForURL('**/#ajuda');await visible(page,'#helpArea');
+      assert.equal(await page.locator('#viewHelp').getAttribute('aria-current'),'page');
+      await page.goBack();await visible(page,'#privateSettings');
       assert.equal(await page.locator('#hz0margin').inputValue(),'0,3');
       await openTab(page,'features');
+      const grouping=await page.evaluate(()=>{
+        const box=el=>{const r=el.getBoundingClientRect();return {left:r.left,right:r.right,top:r.top,bottom:r.bottom};};
+        const groups=[...document.querySelectorAll('.pump-guard-group')];
+        return {
+          counts:groups.map(g=>g.querySelectorAll('input').length),
+          contained:groups.every(g=>{const b=box(g);return [...g.querySelectorAll('label,input')].every(el=>{const r=box(el);return r.left>=b.left&&r.right<=b.right+1&&r.top>=b.top&&r.bottom<=b.bottom+1;});}),
+          separate:groups.length===2&&(()=>{const a=box(groups[0]),b=box(groups[1]);return a.right<=b.left||b.right<=a.left||a.bottom<=b.top||b.bottom<=a.top;})(),
+          gap:parseFloat(getComputedStyle(document.getElementById('settingsActions')).marginTop),
+          labels:document.getElementById('sensorFeature').textContent,
+          menu:[...document.querySelectorAll('.orbit-nav a')].map(a=>a.id),
+        };
+      });
+      assert.deepEqual(grouping.counts,[3,4]);assert(grouping.contained&&grouping.separate,width+': thermal groups must not mix');
+      assert(grouping.gap>=20);assert(!grouping.labels.includes('enviar KNX'));
+      assert.deepEqual(grouping.menu,['viewPanel','viewSensors','viewHistory','viewHelp','viewSettings']);
+      await page.locator('#pumpGuardSettings').evaluate(el=>el.closest('fieldset').scrollIntoView({block:'start'}));
+      await checkLayout(page,width+'-protecoes-agrupadas');
       await page.locator('#heatOpen').fill('90');
       await page.locator('#heatService').fill('20');
       await page.locator('#heatPause').fill('7');
@@ -277,6 +297,15 @@ async function openTab(page, name) {
       assert.equal(await page.locator('#heatPause').inputValue(),'7');
       assert.equal(await page.locator('#pumpColdLimitC').inputValue(),'32');
       await checkLayout(page,width+'-configuracao-gravada');
+      await page.locator('#settingsActions').scrollIntoViewIfNeeded();
+      await page.evaluate(()=>scrollTo(0,document.documentElement.scrollHeight));
+      const saveGap=await page.evaluate(()=>{
+        const action=document.getElementById('settingsActions'),panel=[...document.querySelectorAll('#settings>.tab-panel')].find(el=>!el.hidden);
+        return action.getBoundingClientRect().top-panel.getBoundingClientRect().bottom;
+      });
+      assert(saveGap>=20,width+': Save panel needs a visible gap at end of form');
+      await checkLayout(page,width+'-guardar-espacamento');
+
       sim.save.fail=true;await page.locator('#heatOpen').fill('95');
       await page.locator('.settings-actions button').click();await msg(page,'Sem feedback OFF');
       assert.equal(await page.locator('#heatOpen').inputValue(),'95');
