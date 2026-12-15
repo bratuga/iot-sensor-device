@@ -5,6 +5,7 @@
 #include "OrbitLog.h"
 #include <DNSServer.h>
 #include "Config.h"
+#include "SettingsCommit.h"
 #include "ConfigJournal.h"
 #include "History.h"
 #include "PumpHistory.h"
@@ -73,6 +74,7 @@ enum class ConfigSavePhase : uint8_t { Idle, Stopping, Saved, Failed };
 ConfigSavePhase configSavePhase = ConfigSavePhase::Idle;
 bool pendingHeatingSave = false, pendingHeatingRestart = false;
 String pendingHeatingBody;
+std::unique_ptr<Config> pendingGeneralConfig;
 String otaRejectReason;
 int otaRejectStatus=400;
 String configSaveMessage;
@@ -925,6 +927,34 @@ const char *configSaveStateName() {
     default:return "idle";
   }
 }
+// The map remains in its existing NVS key; general settings retain their
+// verified two-file SPIFFS journal. Verify both and undo the map on failure.
+struct SettingsStore {
+  struct Snapshot { bool exists=false; String body; };
+  const Config *next;
+  explicit SettingsStore(const Config *value):next(value){}
+  bool snapshot(Snapshot &previous) {
+    Preferences p;
+    if(!p.begin("heating",false))return false;
+    previous.exists=p.isKey("layout");
+    previous.body=p.getString("layout", "");p.end();
+    return !previous.exists || !previous.body.isEmpty();
+  }
+  bool writeMap(const String &body) {
+    Preferences p;
+    if(!p.begin("heating",false))return false;
+    const bool saved=p.putString("layout",body)==body.length();p.end();
+    if(!saved||!p.begin("heating",true))return false;
+    const bool verified=p.getString("layout", "")==body;p.end();return verified;
+  }
+  bool restore(const Snapshot &previous) {
+    if(previous.exists)return writeMap(previous.body);
+    Preferences p;if(!p.begin("heating",false))return false;
+    if(p.isKey("layout"))p.remove("layout");
+    const bool removed=!p.isKey("layout");p.end();return removed;
+  }
+  bool saveGeneral() { return next && saveConfig(*next); }
+};
 void configSaveLoop(uint32_t now) {
   if(configSavePhase==ConfigSavePhase::Stopping){
     const bool ready=config.thermostatMode?thermostatSafe():heatingSafe();
@@ -936,21 +966,24 @@ void configSaveLoop(uint32_t now) {
       return;
     }
     if(ready){
-      Preferences p;
-      bool saved=false;
-      if(p.begin("heating",false)){
-        saved=p.putString("layout",pendingHeatingBody)==pendingHeatingBody.length();
-        p.end();
-      }
-      if(!saved){
+      SettingsStore store(pendingGeneralConfig.get());
+      const bool combined=bool(pendingGeneralConfig);
+      const auto result=settings::commit(store,pendingHeatingBody,combined);
+      if(result!=settings::CommitResult::Saved){
+        pendingGeneralConfig.reset();pendingHeatingSave=false;pendingHeatingBody="";
         configSavePhase=ConfigSavePhase::Failed;
-        configSaveMessage="Falha ao gravar o mapa do aquecimento na memória; as saídas ficaram paradas. Tenta novamente.";
-        orbitSerial().println("Aquecimento: falha ao gravar mapa apos confirmar OFF");
+        configSaveMessage=result==settings::CommitResult::RollbackFailed?
+          "Falha ao gravar e repor o mapa anterior. As saídas ficaram paradas; verifica a memória antes de reiniciar.":
+          "Falha ao gravar/verificar as configurações. O ESP não vai reiniciar; o mapa anterior foi conservado.";
+        orbitSerial().println(configSaveMessage);
         return;
       }
-      pendingHeatingSave=false;
+      if(combined)config=*pendingGeneralConfig;
+      pendingGeneralConfig.reset();pendingHeatingBody="";pendingHeatingSave=false;
       configSavePhase=ConfigSavePhase::Saved;
-      configSaveMessage="Feedback OFF confirmado; mapa do aquecimento gravado. O ESP vai reiniciar.";
+      configSaveMessage=combined?
+        "Feedback OFF confirmado; configuração e mapa do aquecimento gravados. O ESP vai reiniciar.":
+        "Feedback OFF confirmado; mapa do aquecimento gravado. O ESP vai reiniciar.";
       configRestartAt=now;
       orbitSerial().println("Aquecimento: feedback OFF confirmado, mapa gravado e a reiniciar");
       return;
@@ -970,6 +1003,7 @@ void configSaveLoop(uint32_t now) {
           "Tempo esgotado: não chegou confirmação OFF da bomba ou de um circuito. A configuração não foi gravada."):
         "Tempo esgotado sem ligação KNX; não foi possível confirmar as saídas OFF. A configuração não foi gravada.";
       if(pendingHeatingRestart){pendingHeatingRestart=false;configSaveMessage="Reinício cancelado: falta confirmação OFF no KNX.";}
+      pendingGeneralConfig.reset();pendingHeatingBody="";pendingHeatingSave=false;
       orbitSerial().println(configSaveMessage);
     }
     return;
@@ -977,7 +1011,8 @@ void configSaveLoop(uint32_t now) {
   if(configSavePhase==ConfigSavePhase::Saved&&!restarting&&sensor::elapsed(now,configRestartAt,2500))
     scheduleRestart();
 }
-bool parseHeatConfig(JsonDocument &d, HeatConfig &n, String *why=nullptr) {
+bool parseHeatConfig(JsonDocument &d, HeatConfig &n, String *why=nullptr, const Config *candidate=nullptr) {
+ const Config &settings=candidate?*candidate:config;
  if (!d.containsKey("control")) return true; // migrate mapping-only configuration
  JsonObject c=d["control"];
  if(!c["enabled"].is<bool>())return false;
@@ -993,9 +1028,9 @@ bool parseHeatConfig(JsonDocument &d, HeatConfig &n, String *why=nullptr) {
    if(text.isEmpty()){g=0;return true;}
    if(!sensor::parseGroup(text.c_str(),g)||!g)return false;
    for(unsigned i=0;i<count;++i)if(used[i]==g)return false;
-   for(const auto&r:config.relay){uint16_t x;if(r.enabled&&((sensor::parseGroup(r.commandGroup.c_str(),x)&&x==g)||(sensor::parseGroup(r.feedbackGroup.c_str(),x)&&x==g)))return false;}
-   for(const auto&r:config.channel){uint16_t x;if(r.enabled&&sensor::parseGroup(r.group.c_str(),x)&&x==g)return false;}
-   for(const auto&in:config.input){uint16_t x;if(in.enabled&&sensor::parseGroup(in.group.c_str(),x)&&x==g)return false;}
+   for(const auto&r:settings.relay){uint16_t x;if(r.enabled&&((sensor::parseGroup(r.commandGroup.c_str(),x)&&x==g)||(sensor::parseGroup(r.feedbackGroup.c_str(),x)&&x==g)))return false;}
+   for(const auto&r:settings.channel){uint16_t x;if(r.enabled&&sensor::parseGroup(r.group.c_str(),x)&&x==g)return false;}
+   for(const auto&in:settings.input){uint16_t x;if(in.enabled&&sensor::parseGroup(in.group.c_str(),x)&&x==g)return false;}
    used[count++]=g;return true;
  };
  for(const char* key:{"globalCommand","globalStatus"})if(c.containsKey(key)&&!c[key].is<const char*>())return false;
@@ -1388,6 +1423,7 @@ void setupWeb() {
       if(why.isEmpty()) why="Configuracao do aquecimento invalida. Verifica os tempos e os grupos KNX (em falta, invalidos ou repetidos).";
       error(400,why);return;
     }
+    pendingGeneralConfig.reset();
     pendingHeatingBody=body;
     pendingHeatingSave=true;
     configSavePhase=ConfigSavePhase::Stopping;
@@ -1535,11 +1571,11 @@ void setupWeb() {
       return;
     }
     String body = web.arg("plain");
-    if (body.length() > 10000) {
+    if (body.length() > 26000) {
       error(413, "Configuracao demasiado grande");
       return;
     }
-    DynamicJsonDocument d(12288);
+    DynamicJsonDocument d(28672);
     if (deserializeJson(d, body)) {
       error(400, "JSON invalido");
       return;
@@ -1551,6 +1587,27 @@ void setupWeb() {
       return;
     }
     for(unsigned i=0;i<roomCount;++i)if(setpointPending[i]){error(409,"Aguarda confirmacao do setpoint KNX");return;}
+    if(d.containsKey("heating")){
+      if(config.thermostatMode||next.thermostatMode){error(409,"Guarda o mapa em modo de piso radiante");return;}
+      if(!d["heating"].is<JsonObject>()){error(400,"Mapa do aquecimento invalido");return;}
+      DynamicJsonDocument hd(16384);hd.set(d["heating"]);
+      heating::RuntimeLayout layout;String names[MaxRooms];HeatConfig control;
+      if(hd.overflowed()||!parseHeating(hd,layout,names)||!parseHeatConfig(hd,control,&why,&next)){
+        error(400,why.isEmpty()?"Mapa/grupos KNX do aquecimento invalidos":why);return;
+      }
+      if(thermoPending){error(409,"Aguarda confirmacao do termostato");return;}
+      pendingGeneralConfig.reset(new(std::nothrow) Config(next));
+      if(!pendingGeneralConfig){error(503,"Memoria insuficiente para guardar");return;}
+      pendingHeatingBody="";serializeJson(hd,pendingHeatingBody);
+      pendingHeatingSave=true;pendingHeatingRestart=false;
+      configSaveStartedAt=millis();configSavePhase=ConfigSavePhase::Stopping;
+      configSaveMessage="A parar a bomba e os circuitos; aguarda feedback OFF para guardar todas as configurações…";
+      pumpThermalGuard.cancelResume();heat.stop(configSaveStartedAt);
+      for(unsigned i=0;i<4;++i)if(config.relay[i].enabled)setRelay(i,false);
+      saveHeatingValues(true);
+      StaticJsonDocument<256> response;response["pending"]=true;response["message"]=configSaveMessage;
+      sendJson(response,202);return;
+    }
     if(hc.enabled&&!next.thermostatMode){
       uint16_t groups[84];unsigned n=0;
       groups[n++]=hc.globalCommand;groups[n++]=hc.globalStatus;

@@ -9,7 +9,7 @@ const html = fs.readFileSync(path.join(__dirname, '../include/WebUi.h'), 'utf8')
   .split('R"HTML(')[1].split(')HTML"')[0];
 const origin = 'http://orbit.test';
 const zones = ['Quarto principal', 'Quarto de hóspedes', 'Casa de banho principal', 'Casa de banho', 'Closet'];
-const layout = {
+const initialLayout = {
   zones, outputsEnabled: true, armed: true, canArm: true, pumpState: 'ligado',
   pumpPhase: 'service', pumpRemainingMs: 500000, pumpPhaseTotalMs: 900000,
   controlMessage: 'Controlo ativo.',
@@ -24,7 +24,7 @@ const layout = {
     actuators: Array.from({ length: 9 }, (_, i) => ({ command: '5/0/' + (i+1), feedback: '5/1/' + (i+1) })),
   },
 };
-const config = {
+const initialConfig = {
   schema: 2, name: 'orbit-teste', ssid: 'Rede original', showDiagnostics: true,
   wifiDhcp: true, wifiIp: '192.168.1.80', wifiMask: '255.255.255.0', wifiGateway: '192.168.1.1',
   wifiDns: '1.1.1.1', ntpServer: 'pool.ntp.org', ntpSecondary: 'time.cloudflare.com', timezone: 'WET0WEST,M3.5.0/1,M10.5.0',
@@ -43,10 +43,12 @@ const config = {
   inputs: Array.from({ length: 4 }, (_, i) => ({ name: 'Entrada '+(i+1), enabled: i === 0, gpio: 32+i, activeLow: true, group: '8/1/'+(i+1) })),
 };
 const logs = ['1.1.1 → 3/1/1 · 21,5 °C'];
-const backup = { format: 'iot-sensor-backup-v1', config, heating: layout };
+const backup = { format: 'iot-sensor-backup-v1', config:initialConfig, heating:initialLayout };
 const epoch = Math.floor(Date.now()/1000);
 
 async function device(context, mode = 'collector') {
+  const config=structuredClone(initialConfig),layout=structuredClone(initialLayout);
+  let pending=null;const save={fail:false};
   const requests = [], violations = [];
   const thermostat = { name: 'Quarto', on: true, demand: true, setpoint: 22, temperature: 20.5, temperatureValid: true, pending: false, knxConnected: true };
   let loggedIn = false, scans = 0, powerAttempts = 0;
@@ -85,9 +87,20 @@ async function device(context, mode = 'collector') {
       case '/api/time': return json({valid:true,localTime:'2026-12-04 20:00:00 WET',syncState:'synced',rtcAvailable:false,storageAvailable:true});
       case '/api/history': return json({synced:true,storage:true,pumpEvents:[[epoch-2400,2],[epoch-1800,1],[epoch-600,2]],pumpObservedUntil:epoch,records:[[epoch-171200,30,25,21,64,0],[epoch-170000,31,26,21,65,1],[epoch-86200,31,25,22,65,1],[epoch-85000,32,25,22,66,0],[epoch-2400,32,25,22,65,0],[epoch-1200,33,24,23,64,1]]});
       case '/api/heating/status': return json(layout);
-      case '/api/heating/layout': return json(post?{pending:true}:layout,post?202:200);
-      case '/api/config': return json(post?{saved:true,reboot:true}:{config:{...config,thermostatMode:mode==='thermostat'}});
-      case '/api/config/save-status': return json({state:'saved'});
+      case '/api/heating/layout':
+        if(!post)return json(layout);
+        pending={heating:body};return json({pending:true},202);
+      case '/api/config':
+        if(!post)return json({config:{...config,thermostatMode:mode==='thermostat'}});
+        if(body.heating){pending=body;return json({pending:true},202);}
+        Object.assign(config,body);return json({saved:true,reboot:true});
+      case '/api/config/save-status':
+        if(save.fail){pending=null;return json({state:'failed',message:'Sem feedback OFF; configuração não gravada'});}
+        if(pending){
+          const {heating,...general}=pending;Object.assign(config,general);
+          Object.assign(layout,heating);pending=null;
+        }
+        return json({state:'saved'});
       case '/api/admin/login':
         if(body.password!=='valid-fixture-password')return json({error:'Utilizador ou palavra-passe incorretos'},401);
         loggedIn=true;return json({session:'browser-test-session'});
@@ -109,7 +122,7 @@ async function device(context, mode = 'collector') {
       default: violations.push('Unexpected request '+pathname);return json({error:'Mock: not found'},404);
     }
   });
-  return { requests, violations, power, ota };
+  return { requests, violations, power, ota, save };
 }
 
 async function checkLayout(page, label) {
@@ -247,6 +260,29 @@ async function openTab(page, name) {
         await openTab(page,tab);await checkLayout(page,width+'-'+tab);
       }
       assert.equal(await page.locator('#hz0margin').inputValue(),'0,3');
+      await openTab(page,'features');
+      await page.locator('#heatOpen').fill('90');
+      await page.locator('#heatService').fill('20');
+      await page.locator('#heatPause').fill('7');
+      await page.locator('#pumpColdLimitC').fill('32');
+      await page.locator('.settings-actions button').click();await msg(page,'Configuração e mapa');
+      const combined=sim.requests.filter(x=>x.pathname==='/api/config'&&x.post).at(-1).body;
+      assert.equal(combined.heating.control.openMs,90000);
+      assert.equal(combined.heating.control.serviceMs,1200000);
+      assert.equal(combined.heating.control.pauseMs,420000);
+      assert.equal(combined.pumpColdLimitC,32);
+      await page.reload();await visible(page,'#privateSettings');await openTab(page,'features');
+      assert.equal(await page.locator('#heatOpen').inputValue(),'90');
+      assert.equal(await page.locator('#heatService').inputValue(),'20');
+      assert.equal(await page.locator('#heatPause').inputValue(),'7');
+      assert.equal(await page.locator('#pumpColdLimitC').inputValue(),'32');
+      await checkLayout(page,width+'-configuracao-gravada');
+      sim.save.fail=true;await page.locator('#heatOpen').fill('95');
+      await page.locator('.settings-actions button').click();await msg(page,'Sem feedback OFF');
+      assert.equal(await page.locator('#heatOpen').inputValue(),'95');
+      sim.save.fail=false;await page.reload();await visible(page,'#privateSettings');await openTab(page,'features');
+      assert.equal(await page.locator('#heatOpen').inputValue(),'90');
+
       if(width===1440){
         await openTab(page,'knx');
         await page.locator('#heatGlobalCommand').fill('3/0/200');
